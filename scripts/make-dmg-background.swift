@@ -55,7 +55,7 @@ for scale in [1, 2] {
     surface.setFill(); panel.fill()
     line.setStroke(); panel.lineWidth = 1; panel.stroke()
     draw("Opening Within the first time", font: .systemFont(ofSize: 14, weight: .semibold), color: text, in: CGRect(x: 50, y: 314, width: 420, height: 22))
-    draw("1. Open Within from Applications.\n2. If macOS says it can’t be opened, click Done.\n3. Open System Settings → Privacy & Security, scroll to Security and click Open Anyway.",
+    draw("1. Open Within from Applications.\n2. Choose your microphone in setup.\n3. To place words in another app, allow Accessibility when Within asks.",
          font: .systemFont(ofSize: 12.5), color: secondary, in: CGRect(x: 50, y: 342, width: 420, height: 96), hangingIndent: 14)
 
     NSGraphicsContext.restoreGraphicsState()

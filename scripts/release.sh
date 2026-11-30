@@ -1,88 +1,131 @@
 #!/bin/bash
-# Builds a release candidate: tests, app bundle, native checks, DMG and checksums.
-# It never uploads. Publishing is a separate, deliberate `gh release create` step.
+# Build locally. The separate --notarize step submits the signed disk image to Apple.
 set -euo pipefail
 within_root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$within_root"
-if [ -n "$(git status --porcelain --untracked-files=no)" ]; then echo "Commit tracked changes before building a release."; exit 1; fi
+export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' Info.plist)"
 build="$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' Info.plist)"
 tag="v${version}-build${build}"
-out="build/release/${tag}"
-if [ -e "$out" ]; then echo "$out already exists; bump CFBundleVersion or remove it."; exit 1; fi
-# Every release is signed with the same certificate so macOS permissions carry over between
-# updates. scripts/signing-requirement.txt pins it; a different certificate fails the release.
-identity="${WITHIN_SIGNING_IDENTITY:-$(security find-identity -p codesigning 2>/dev/null | awk '/"Within Signing"/ { print $2; exit }')}"
-if [ -z "$identity" ] || [ "$identity" = "-" ]; then echo "Releases need the Within Signing certificate in your keychain; see docs/PUBLICATION.md."; exit 1; fi
-git fetch --tags --quiet origin || echo "Could not fetch tags; the change list may be incomplete."
-./scripts/test.sh
-WITHIN_SIGNING_IDENTITY="$identity" ./scripts/build.sh
-requirement() { codesign -d -r- "$1" 2>&1 | sed -n 's/^designated => //p'; }
-if [ "$(requirement build/Within.app)" != "$(cat scripts/signing-requirement.txt)" ]; then
-  echo "The app's signature doesn't match scripts/signing-requirement.txt. Users would have to allow permissions again."; exit 1
+releases="$within_root/build/release"
+out="$releases/$tag"
+signer="$(cat scripts/signing-requirement.txt)"
+app_id="com.madeordinary.Within"
+image_id="$app_id.diskimage"
+
+fail() { echo "$*" >&2; exit 1; }
+if [ "$#" -gt 0 ] && [ "$1" != "--notarize" ]; then
+    fail "Usage: release.sh [--notarize <notarytool authentication options>]"
 fi
-export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
-bin="$(swift build --disable-sandbox --manifest-cache local -c release -debug-info-format none --show-bin-path)"
-mkdir -p "$out"
-"$bin/Within" --native-checks "$within_root/$out/native-checks.json"
-if strings -a build/Within.app/Contents/MacOS/Within | grep -q "/Users/"; then echo "The app binary contains a local home path."; exit 1; fi
-stage="$(mktemp -d)"
-trap 'rm -rf "$stage"' EXIT
-ditto build/Within.app "$stage/Within.app"
+mkdir -p "$releases"
+lock="$releases/.$tag.lock"
+mkdir "$lock" || fail "Another release operation holds $lock."
+scratch=""
+mount=""
+cleanup() {
+    if [ -n "$mount" ]; then hdiutil detach -quiet "$mount" || true; fi
+    if [ -n "$scratch" ]; then rm -rf "$scratch"; fi
+    rmdir "$lock"
+}
+trap cleanup EXIT
+scratch="$(mktemp -d "$releases/.$tag.XXXXXX")"
+
+verify_signature() {
+    codesign --verify --strict --verbose=2 -R="identifier \"$2\" and ($signer)" "$1"
+}
+verify_image() {
+    local image="$1"
+    verify_signature "$image" "$image_id"
+    hdiutil verify -quiet "$image"
+    hdiutil attach -nobrowse -readonly -mountpoint "$scratch/mount" "$image" >/dev/null
+    mount="$scratch/mount"
+    verify_signature "$mount/Within.app" "$app_id"
+    test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$mount/Within.app/Contents/Info.plist")" = "$build"
+    test -s "$mount/.DS_Store" && test -s "$mount/.background/background.tiff" || fail "Incomplete DMG layout."
+}
+
+if [ "$#" -gt 0 ]; then
+    shift
+    dmg="$out/Within.dmg"
+    test -f "$dmg" || fail "Build the local candidate first."
+    if [ -f "$out/SHA256SUMS" ]; then
+        (cd "$out" && shasum -a 256 -c SHA256SUMS)
+        xcrun stapler validate "$dmg"
+        exit 0
+    fi
+    verify_image "$dmg"
+    hdiutil detach -quiet "$mount"
+    mount=""
+    if [ ! -f "$out/notary-submission.json" ]; then
+        xcrun notarytool submit "$dmg" "$@" --output-format json > "$scratch/submission.json"
+        /usr/bin/plutil -extract id raw -o /dev/null "$scratch/submission.json"
+        mv "$scratch/submission.json" "$out/notary-submission.json"
+    fi
+    submission="$(/usr/bin/plutil -extract id raw -o - "$out/notary-submission.json")"
+    echo "Waiting for Apple submission $submission."
+    xcrun notarytool wait "$submission" "$@" --output-format json > "$scratch/status.json"
+    status="$(/usr/bin/plutil -extract status raw -o - "$scratch/status.json")"
+    [ "$status" = "Accepted" ] || fail "Apple returned $status. Inspect the notarytool log for $submission."
+
+    # Staple a copy so an interrupted attempt can resume from the original signed image.
+    cp "$dmg" "$scratch/Within.dmg"
+    xcrun stapler staple "$scratch/Within.dmg"
+    xcrun stapler validate "$scratch/Within.dmg"
+    verify_image "$scratch/Within.dmg"
+    spctl --assess --type open --context context:primary-signature --verbose=2 "$scratch/Within.dmg"
+    spctl --assess --type execute --verbose=2 "$mount/Within.app"
+    hdiutil detach -quiet "$mount"
+    mount=""
+    (cd "$scratch" && shasum -a 256 Within.dmg > SHA256SUMS)
+    mv "$scratch/Within.dmg" "$dmg"
+    mv "$scratch/SHA256SUMS" "$out/SHA256SUMS"
+    echo "Notarized release candidate ready in $out."
+    exit 0
+fi
+
+[ ! -e "$out" ] || fail "$out already exists. Use --notarize to finish that candidate."
+[ -z "$(git status --porcelain --untracked-files=no)" ] || fail "Commit tracked changes before building a release."
+identity="${WITHIN_SIGNING_IDENTITY:-}"
+if [ -z "$identity" ]; then
+    identity="$(security find-identity -v -p codesigning | awk '/"Developer ID Application:/ {print $2}')"
+fi
+if [ -z "$identity" ] || [ "$identity" = "-" ] || [[ "$identity" == *$'\n'* ]]; then
+    fail "Select one Developer ID Application identity with WITHIN_SIGNING_IDENTITY."
+fi
+./scripts/test.sh
+stage="$scratch/stage"
+candidate="$scratch/candidate"
+mkdir "$stage" "$candidate"
+WITHIN_SIGNING_IDENTITY="$identity" ./scripts/build.sh --distribution "$stage/Within.app"
+verify_signature "$stage/Within.app" "$app_id"
+binary="$stage/Within.app/Contents/MacOS/Within"
+"$binary" --native-checks "$candidate/native-checks.json"
+if LC_ALL=C grep -aFq '/Users/' "$binary"; then fail "The app binary contains a local home path."; fi
 ln -s /Applications "$stage/Applications"
 cat > "$stage/Read Me First.txt" <<README
 Within ${version} (build ${build})
 
-This is an engineering preview. Until it is signed with an Apple Developer ID,
-macOS warns the first time you open it.
+This engineering preview requires an Apple silicon Mac running macOS 14 or later.
 
-Requirements: a Mac with Apple silicon (M1 or later), macOS 14 or later.
+Quit Within, then drag it into Applications. To update an existing installation,
+replace the copy in the folder you already use. Open Within from that folder.
+Your notes, settings and optional history are stored separately from the app.
 
-Install or update
-1. Quit Within if it is running.
-2. Drag Within into the Applications folder, replacing the old copy. If your
-   Within lives somewhere else, such as Applications in your home folder,
-   replace that copy instead.
-3. Open Within. The first time, macOS blocks it because Apple hasn't checked
-   this test build. You get past it once:
-   a. macOS says "Within" Not Opened. Click Done (not Move to Trash).
-   b. Open System Settings > Privacy & Security and scroll down to Security.
-   c. Next to the message that Within was blocked, click Open Anyway.
-   d. Confirm with Open Anyway and your password or Touch ID.
-4. Allow Microphone and Accessibility if asked.
+If you previously used build 17 or earlier, macOS may ask you to allow Within
+to use the microphone or Accessibility again. Microphone enables recording.
+Accessibility allows Within to place words in other apps.
 
-From build 14 on, each build is signed with the same Made Ordinary certificate,
-so updates keep the permissions you've allowed. Coming from build 13 or
-earlier, macOS asks for Accessibility once more.
-
-Your settings, history and notes are kept in ~/Library/Application Support/Within
-and stay when you replace the app. Audio is never saved.
-
-Check for updates any time from the Within menu. Updates never install themselves.
+You can check for updates from the Within menu. You choose when to install them.
 README
-# One DMG per release, always named Within.dmg: .../releases/latest/download/Within.dmg then
-# always fetches the newest build, and Within (build 16 on) downloads a release's only DMG.
-dmg="$out/Within.dmg"
+dmg="$candidate/Within.dmg"
 ./scripts/make-dmg.sh "$stage" Within "$dmg"
-hdiutil verify -quiet "$dmg"
-mount="$(hdiutil attach -nobrowse -readonly "$dmg" | tail -1 | awk -F'\t' '{print $NF}')"
-diff -rq build/Within.app "$mount/Within.app"
-codesign --verify --strict "$mount/Within.app"
-test "$(requirement "$mount/Within.app")" = "$(cat scripts/signing-requirement.txt)"
-test -s "$mount/.DS_Store" && test -s "$mount/.background/background.tiff"
+codesign --force --sign "$identity" --timestamp --identifier "$image_id" "$dmg"
+verify_image "$dmg"
+diff -rq "$stage/Within.app" "$mount/Within.app"
 hdiutil detach -quiet "$mount"
-(cd "$out" && shasum -a 256 "$(basename "$dmg")" > SHA256SUMS)
+mount=""
 previous="$(git describe --tags --abbrev=0 2>/dev/null || true)"
-# The app shows these notes in Settings > About, so they are for people, not developers:
-# plain words about what changed for them. changes.txt lists the commits as a starting point.
-if [ -n "$previous" ]; then git log --format='- %s' "${previous}..HEAD"; else git log --format='- %s' -15; fi > "$out/changes.txt"
-{
-  echo "What's new: REPLACE with the changes people will notice, in plain words."
-  echo
-  echo "To update: quit Within, drag the new Within into Applications, then open it. Your settings, history and notes stay."
-  echo
-  echo "First time installing? Steps: https://github.com/madeordinary/within#download"
-} > "$out/release-notes.md"
-echo "Release candidate ready in $out (not published)."
-echo "Write What's new in release-notes.md (changes.txt lists the commits), then publish only when approved:"
-echo "  gh release create ${tag} --target $(git rev-parse HEAD) --latest --title \"Within ${version} (build ${build})\" --notes-file ${out}/release-notes.md ${dmg} ${out}/SHA256SUMS"
+git log --format='- %s' "${previous:+$previous..}HEAD" > "$candidate/changes.txt"
+echo "Describe the user-visible changes and how to update before publishing." > "$candidate/release-notes.md"
+mv "$candidate" "$out"
+echo "Signed local candidate ready in $out. Run release.sh --notarize with notarytool credentials to submit it to Apple."

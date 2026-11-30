@@ -5,18 +5,32 @@ export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Develope
 export CLANG_MODULE_CACHE_PATH="$within_root/.build/module-cache"
 export SWIFTPM_MODULECACHE_OVERRIDE="$within_root/.build/module-cache"
 cd "$within_root"
+bundle="$within_root/build/Within.app"
+signing_options=(--options runtime)
+identity="${WITHIN_SIGNING_IDENTITY-}"
+if [ "$#" -eq 2 ] && [ "$1" = "--distribution" ]; then
+    bundle="$2"
+    if [ -e "$bundle" ] || [ -z "$identity" ] || [ "$identity" = "-" ]; then
+        echo "Distribution builds require a new bundle path and an explicit signing identity." >&2
+        exit 1
+    fi
+    signing_options+=(--timestamp)
+elif [ "$#" -ne 0 ]; then
+    echo "Usage: build.sh [--distribution <new app path>]" >&2
+    exit 2
+elif [ -z "$identity" ]; then
+    identity="$(security find-identity -p codesigning 2>/dev/null | awk '/"Within Signing"/ { print $2; exit }')"
+fi
 ./scripts/prepare-fluidaudio.sh
 swift build --disable-sandbox --manifest-cache local -c release -debug-info-format none
 binary_dir="$(swift build --disable-sandbox --manifest-cache local -c release -debug-info-format none --show-bin-path)"
-bundle="$within_root/build/Within.app"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 cp "$binary_dir/Within" "$bundle/Contents/MacOS/Within"
 cp Info.plist "$bundle/Contents/Info.plist"
 mkdir -p "$within_root/.development"
 swift scripts/make-icon.swift "$within_root/.development/Within.iconset"
 iconutil -c icns "$within_root/.development/Within.iconset" -o "$bundle/Contents/Resources/Within.icns"
-for resource in "$binary_dir"/*.bundle; do
-    test -d "$resource" || continue
+for resource in "$binary_dir/Within_WithinApp.bundle" "$binary_dir/FluidAudio_FluidAudio.bundle"; do
     destination="$bundle/Contents/Resources/$(basename "$resource")"
     if [ -d "$destination" ]; then rm -rf "$destination"; fi
     cp -R "$resource" "$destination"
@@ -27,14 +41,7 @@ done
 mkdir -p "$bundle/Contents/Resources/ThirdPartyLicenses"
 cp Vendor/FluidAudio/LICENSE "$bundle/Contents/Resources/ThirdPartyLicenses/FluidAudio-APACHE-2.0.txt"
 cp Vendor/FluidAudio/ThirdPartyLicenses/* "$bundle/Contents/Resources/ThirdPartyLicenses/"
-# macOS ties permissions to the signature. When the "Within Signing" certificate is in the
-# keychain, every build uses it so permissions carry over; otherwise the build is ad hoc.
-# Set WITHIN_SIGNING_IDENTITY to choose an identity, or "-" to force an ad-hoc signature.
-identity="${WITHIN_SIGNING_IDENTITY-}"
-if [ -z "$identity" ]; then
-    identity="$(security find-identity -p codesigning 2>/dev/null | awk '/"Within Signing"/ { print $2; exit }')"
-fi
-codesign --force --sign "${identity:--}" --options runtime --entitlements Entitlements.plist "$bundle"
+codesign --force --sign "${identity:--}" "${signing_options[@]}" --entitlements Entitlements.plist "$bundle"
 echo "Signed with ${identity:-an ad-hoc signature}." >&2
 codesign --verify --strict "$bundle"
 printf '%s\n' "$bundle"

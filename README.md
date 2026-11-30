@@ -6,7 +6,7 @@
 
 Native macOS dictation with on-device transcription and explicit control over recording, insertion, and copying.
 
-**Engineering preview.** Test builds are signed with Made Ordinary's own certificate but not yet notarized by Apple, so macOS asks you to confirm the first open. Cross-app compatibility, accessibility, and supported-system validation are still pending; see [validation](docs/VALIDATION.md).
+**Engineering preview.** Build 17 uses Made Ordinary’s self-signed certificate. Build 18 introduces Developer ID signing for distribution outside the Mac App Store. Cross-app compatibility, accessibility, and supported-system validation are still pending; see [validation](docs/VALIDATION.md).
 
 “Nothing crosses a boundary without your choice.”
 
@@ -29,7 +29,9 @@ Within needs a Mac with Apple silicon (M1 or later) and macOS 14 or later.
 
 ### Opening Within the first time
 
-Apple hasn't checked these test builds yet, so macOS blocks the first open. You get past it once, in System Settings:
+For build 18, drag Within into Applications and open it there. Choose **Open** if macOS asks you to confirm the downloaded app. Within requests Microphone when needed for recording and Accessibility for insertion into another app.
+
+**Build 17 and earlier.** macOS can block the first open of these older builds. To open one you intentionally downloaded:
 
 1. Double-click **Within** in Applications. macOS says **“Within” Not Opened** and offers **Move to Trash** or **Done**. Click **Done**.
 2. Open **System Settings** and choose **Privacy & Security** in the sidebar.
@@ -67,9 +69,9 @@ After building, you can copy `build/Within.app` into Applications for a stable l
 
 ## Updates
 
-Test builds are published as GitHub releases tagged `v<version>-build<number>`; they are engineering previews (builds 12–15 were marked pre-release). Choose **Check for Updates…** in the Within menu, or turn on the weekly check in setup or Settings → About. It is off unless you choose it. A check asks GitHub for this repository's release list and sends no dictation, notes or usage data. When an update is found, **Download…** has your browser download its DMG (from build 16 on; earlier builds open the release page). Quit Within, open the DMG and drag Within over your current copy; settings, history and notes stay. Test builds from 14 on are signed with the same self-signed Made Ordinary certificate, so updates keep the permissions you've allowed; updating from build 13 or earlier asks for Accessibility once more. Until builds are signed with a Developer ID, macOS may ask you to confirm a new copy with Open Anyway.
+Test builds are published as GitHub releases tagged `v<version>-build<number>`; they are engineering previews (builds 12–15 were marked pre-release). Choose **Check for Updates…** in the Within menu, or turn on the weekly check in setup or Settings → About. It is off unless you choose it. A check asks GitHub for this repository's release list and sends no dictation, notes or usage data. When an update is found, **Download…** has your browser download its DMG (from build 16 on; earlier builds open the release page). Quit Within, open the DMG and drag Within over your current copy; settings, history and notes stay. When upgrading from build 17 or earlier to a Developer ID build, macOS may ask for Microphone or Accessibility again.
 
-Maintainers build a candidate with `./scripts/release.sh`. It runs the tests and checks, then writes the DMG, checksums and draft notes under `build/release/`. It never uploads; publishing is a separate `gh release create` step.
+Maintainers build a signed candidate with `./scripts/release.sh`. The separate notarization step submits its DMG to Apple, staples the ticket, verifies Gatekeeper acceptance and writes the final checksum. See the [publication workflow](docs/PUBLICATION.md).
 
 ## Contribute
 

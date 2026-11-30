@@ -30,7 +30,19 @@ python3 scripts/package-source.py --output build/Within-source.zip
 
 The packager validates and archives Git-index objects, excluding untracked files and unstaged edits. It refuses disallowed tracked content. It does not read an entire checkout recursively. Run the history check separately before publishing. Build and inspect a fresh archive for each release; never reuse an unreviewed development bundle or add raw test output.
 
-Test builds are signed with a self-signed Made Ordinary certificate named "Within Signing", kept only in the maintainer's keychain. It is not an Apple-trusted identity, so macOS still asks people to confirm the first open. It gives every build the same designated requirement, pinned in `scripts/signing-requirement.txt`, so macOS permissions carry over between updates. `scripts/release.sh` refuses to build a release without that certificate or with a different one. Never commit, attach or upload its private key or an exported `.p12`; keep a backup outside the repository. A new certificate makes everyone allow permissions once more, so change the pinned requirement only on purpose.
+## Developer ID release candidates
+
+From a clean checkout, run `./scripts/release.sh`. It runs the tests, signs a fresh app bundle with hardened runtime and a secure timestamp, and produces a signed `Within.dmg` under `build/release/v<version>-build<number>/`. If the keychain contains multiple Developer ID Application identities, set `WITHIN_SIGNING_IDENTITY` to the intended certificate fingerprint. The app and image must pass the Apple Developer ID and team requirement in `scripts/signing-requirement.txt`, with their respective identifiers. Build 17 used a self-signed certificate.
+
+To submit that disk image to Apple with a team App Store Connect API key, pass its path and identifiers through local environment variables:
+
+```sh
+./scripts/release.sh --notarize --key "$NOTARY_KEY_PATH" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER"
+```
+
+The command saves the submission ID, waits for acceptance, staples and validates the ticket, assesses both the DMG and its app with Gatekeeper, then writes `SHA256SUMS`. Rerun the same command to resume after an interruption. Keep signing keys and notarization receipts private. Only the final DMG and its checksum are release assets.
+
+Before publishing, test the final browser-downloaded DMG on a clean Mac. Separately, replace build 17 in place with a synthetic note, optional history, and previously granted Microphone and Accessibility permissions. Record the prompts, confirm the saved items open, and dictate into an empty text field. Base upgrade instructions on those observations. Publish the verified DMG and checksum separately after approval.
 
 Release notes are shown in the app's Settings → About. Write them for people using Within: what changed for them, in plain words, and how to update.
 
