@@ -178,6 +178,19 @@ final class WorkflowTests: XCTestCase {
         tracker.mark(.firstAudioObserved, at: start.advanced(by: .seconds(2)))
         XCTAssertEqual(tracker.latest?.milliseconds, ["modelReady": 275])
     }
+    func testShortcutRecognitionTimingIsSeparateFromAcceptedStart() {
+        var tracker = RecordingStartupTracker()
+        let start = ContinuousClock.now
+        tracker.begin(trigger: .holdShortcut, practice: false, at: start, recognitionDelay: 0.354)
+        tracker.mark(.firstAudioObserved, at: start.advanced(by: .milliseconds(120)))
+        XCTAssertEqual(tracker.latest?.shortcutRecognitionMilliseconds, 354)
+        XCTAssertEqual(tracker.latest?.milliseconds["firstAudioObserved"], 120)
+        tracker.begin(trigger: .control, practice: true, recognitionDelay: 1)
+        XCTAssertNil(tracker.latest?.shortcutRecognitionMilliseconds)
+        tracker.begin(trigger: .tapShortcut, practice: false, recognitionDelay: -1)
+        XCTAssertNil(tracker.latest?.shortcutRecognitionMilliseconds)
+    }
+
     func testStartupExportContainsOnlyClosedTimingsAndNoClockOrIdentity() throws {
         var tracker = RecordingStartupTracker()
         let start = ContinuousClock.now

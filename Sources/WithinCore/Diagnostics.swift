@@ -86,10 +86,11 @@ public enum RecordingStartupStage: String, CaseIterable {
 }
 
 /// Cumulative milliseconds from an accepted start action, not wall-clock times.
-/// Shortcut recognition (including the hold guard) happens before this clock.
+/// Shortcut recognition, including the hold guard, is measured separately.
 public struct RecordingStartupDiagnostic: Encodable {
     public let trigger: RecordingStartupTrigger
     public let practice: Bool
+    public let shortcutRecognitionMilliseconds: Int?
     public fileprivate(set) var milliseconds: [String: Int] = [:]
 }
 
@@ -97,9 +98,14 @@ public struct RecordingStartupTracker {
     private var started: ContinuousClock.Instant?
     public private(set) var latest: RecordingStartupDiagnostic?
     public init() {}
-    public mutating func begin(trigger: RecordingStartupTrigger, practice: Bool, at time: ContinuousClock.Instant = .now) {
+    public mutating func begin(trigger: RecordingStartupTrigger, practice: Bool, at time: ContinuousClock.Instant = .now,
+                               recognitionDelay: TimeInterval? = nil) {
         started = time
-        latest = RecordingStartupDiagnostic(trigger: trigger, practice: practice)
+        var recognition: Int?
+        if trigger != .control, let seconds = recognitionDelay, seconds.isFinite, seconds >= 0 {
+            recognition = Int(exactly: (seconds * 1000).rounded())
+        }
+        latest = RecordingStartupDiagnostic(trigger: trigger, practice: practice, shortcutRecognitionMilliseconds: recognition)
     }
     public mutating func mark(_ stage: RecordingStartupStage, at time: ContinuousClock.Instant = .now) {
         guard let started, time >= started, latest?.milliseconds[stage.rawValue] == nil else { return }

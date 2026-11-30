@@ -14,7 +14,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var modelDownloading = false
     @Published private(set) var downloadProgress: Double = 0
     @Published private(set) var modelMessage = "Checking local model…"
-    @Published private(set) var message = "Your words, staying with you."
+    @Published private(set) var message = ""
     @Published private(set) var audioFlowing = false
     @Published private(set) var level: Float = 0
     @Published private(set) var elapsed: Double = 0
@@ -327,16 +327,16 @@ final class AppModel: ObservableObject {
             Task { @MainActor in self?.pruneHistory(); self?.pruneMeetings() }
         }
         shortcut.activationMode = { [weak self] in self?.mode ?? .hold }
-        shortcut.onDown = { [weak self] in self?.shortcutPressed() }
+        shortcut.onDown = { [weak self] pressedAt in self?.shortcutPressed(at: pressedAt) }
         shortcut.onUp = { [weak self] in
             guard let self else { return }
             if gesture.up() == .stop { stop(cause: .hotKeyRelease) }
             shortcutActivationID = nil
             if shortcutRegistrationPending { registerShortcut() }
         }
-        shortcut.onTap = { [weak self] in
+        shortcut.onTap = { [weak self] pressedAt in
             guard let self, mode == .toggle, !editingShortcut else { return }
-            shortcut.onDown?(); shortcut.onUp?()
+            shortcut.onDown?(pressedAt); shortcut.onUp?()
         }
         shortcut.onInterrupted = { [weak self] in
             guard let self else { return }
@@ -409,20 +409,28 @@ final class AppModel: ObservableObject {
         notify(); return true
     }
     func refreshPermissions() {
-        refreshPermissions(mayRegisterShortcut: true)
-    }
-    private func refreshPermissions(mayRegisterShortcut: Bool) {
         guard !previewMode else { return }
-        microphoneAllowed = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
-        if !microphoneAllowed { capture.preventReuse() }
-        let accessibilityChanged = accessibilityAllowed != AXIsProcessTrusted()
-        accessibilityAllowed = AXIsProcessTrusted()
+        refreshCapturePermissions(mayRegisterShortcut: true)
         loginEnabled = SMAppService.mainApp.status == .enabled
-        devices = CaptureEngine.devices()
+        refreshInputList()
+        notify()
+    }
+
+    private func refreshInputList() {
+        let inputs = CaptureEngine.devices()
+        if devices != inputs { devices = inputs }
+    }
+
+    private func refreshCapturePermissions(mayRegisterShortcut: Bool) {
+        let authorized = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+        if microphoneAllowed != authorized { microphoneAllowed = authorized }
+        if !authorized { capture.preventReuse() }
+        let trusted = AXIsProcessTrusted()
+        let accessibilityChanged = accessibilityAllowed != trusted
+        if accessibilityChanged { accessibilityAllowed = trusted }
         if accessibilityChanged && dictationShortcut.isModifierOnly { shortcutRegistrationPending = true }
         // A press callback must retain its release handler if permissions changed.
         if shortcutRegistrationPending && mayRegisterShortcut && !shortcut.isHeld(dictationShortcut) { registerShortcut() }
-        notify()
     }
     func requestMicrophone() {
         guard !microphoneAllowed else { return }
@@ -491,38 +499,45 @@ final class AppModel: ObservableObject {
     }
 
     /// The dictation shortcut went down. Another capture refuses it with its own reason.
-    func shortcutPressed() {
+    func shortcutPressed(at eventUptime: TimeInterval? = nil) {
         guard !editingShortcut else { return }
         guard !isRecordingNote else { refuseDictationDuringNote(); return }
         guard !meetings.isOpen else { refuseDictationDuringMeeting(); return }
         switch gesture.down(mode: mode, isActive: isActive) {
         case .start:
-            startFromCurrentWindow(fromShortcut: true)
+            start(practice: startsInPractice, fromShortcut: true, eventUptime: eventUptime)
             shortcutActivationID = isActive ? session.id : nil
         case .stop: shortcutActivationID = nil; stop(cause: .togglePress)
         case nil: break
         }
     }
-    func startFromCurrentWindow(fromShortcut: Bool = false) {
-        start(practice: startsInPractice, fromShortcut: fromShortcut)
+    func startFromCurrentWindow() {
+        start(practice: startsInPractice)
     }
-    func start(practice: Bool, fromShortcut: Bool = false) {
+    func start(practice: Bool, fromShortcut: Bool = false, eventUptime: TimeInterval? = nil) {
         guard !editingShortcut else { return }
         guard !isRecordingNote else { refuseDictationDuringNote(); return }
         guard !meetings.isOpen else { refuseDictationDuringMeeting(); return }
         let requestedAt = ContinuousClock.now
-        refreshPermissions(mayRegisterShortcut: !fromShortcut)
-        guard canStart else {
+        let recognitionDelay = eventUptime.map { ProcessInfo.processInfo.systemUptime - $0 }
+        var inputReady = selectedInputAvailable
+        if !previewMode {
+            refreshCapturePermissions(mayRegisterShortcut: !fromShortcut)
+            inputReady = CaptureEngine.inputDevice(forUID: microphoneUID) != nil
+            if inputReady != selectedInputAvailable { refreshInputList() }
+        }
+        guard canStart, inputReady else {
             if phase == .recovery { showRecovery?() }
             else if phase != .ready { announce(message) }
-            else if modelBusy || workerBusy { message = readinessWaitMessage; announce(message); notify() }
+            else if modelBusy || workerBusy { message = readinessWaitMessage; announce(message) }
             else if !modelInstalled || !microphoneAllowed { message = "Finish setup before you dictate."; showMain?() }
-            else if !selectedInputAvailable { message = "Your selected microphone is unavailable. Reconnect it or choose another in Settings."; showMain?() }
+            else if !inputReady || !selectedInputAvailable { message = "Your selected microphone is unavailable. Reconnect it or choose another in Settings."; showMain?() }
             else if !modelVerified { message = "Check the local speech model in Settings."; showModelSettings?() }
+            notify()
             return
         }
         startupDiagnostics.begin(trigger: fromShortcut ? (mode == .hold ? .holdShortcut : .tapShortcut) : .control,
-            practice: practice, at: requestedAt)
+            practice: practice, at: requestedAt, recognitionDelay: recognitionDelay)
         startupDiagnostics.mark(.permissionsReady)
         target?.stopObserving(); target = nil; initialBlock = nil; forcedRecovery = nil
         pasteChosenForSession = false
@@ -531,11 +546,16 @@ final class AppModel: ObservableObject {
         if !practice {
             switch AccessibilityTarget.capture(allowUnsupported: compatibilityPaste) {
             case .success(let destination):
-                target = destination
-                pasteChosenForSession = compatibilityPaste && !destination.evidence().canReplaceSelection
-            case .failure(let error):
-                if error.reason == .secureField { message = "Dictation is unavailable in protected fields."; announce(message); return }
-                initialBlock = error.reason
+                target = destination.target
+                pasteChosenForSession = compatibilityPaste && !destination.canReplaceSelection
+            case .failure(.unresponsive):
+                message = "The app took too long to check the text field. Try again or use Practice in Within."
+                startupDiagnostics.finish()
+                announce(message); notify(); showMain?(); return
+            case .failure(.blocked(.secureField)):
+                message = "Dictation is unavailable in protected fields."; announce(message); return
+            case .failure(.blocked(let reason)):
+                initialBlock = reason
             }
         }
         startupDiagnostics.mark(.targetCaptured)
@@ -633,32 +653,41 @@ final class AppModel: ObservableObject {
         pulse = Task { [weak self] in
             var lastSampleCount: UInt64 = 0
             var lastAudioProgress = started
+            var nextSafetyCheck = started.advanced(by: .milliseconds(50))
             while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(50))
                 guard let self, session.isCurrent(id), phase == .recording else { return }
-                level = min(1, ring.level * 7); elapsed = Double(ring.samplesCaptured) / sampleRate
-                if ring.samplesCaptured != lastSampleCount { lastSampleCount = ring.samplesCaptured; lastAudioProgress = .now }
+                let sampleCount = ring.samplesCaptured
+                if sampleCount != lastSampleCount {
+                    lastSampleCount = sampleCount; lastAudioProgress = .now
+                    level = min(1, ring.level * 7); elapsed = Double(sampleCount) / sampleRate
+                }
                 if audioFlowing, ContinuousClock.now >= lastAudioProgress.advanced(by: .seconds(5)) {
                     forcedRecovery = "The microphone stopped sending audio. Review the words captured before it stopped."; stop(cause: .audioStalled); return
                 }
-                if !audioFlowing, ring.samplesCaptured > 0 {
+                if !audioFlowing, sampleCount > 0 {
                     startupDiagnostics.mark(.firstAudioObserved)
                     audioFlowing = true; message = "Listening"; announce("Recording started"); playCue(start: true)
                 }
                 if !audioFlowing, ContinuousClock.now >= started.advanced(by: .seconds(5)) { cancel(reason: "No audio arrived from the microphone. Check the selected input and try again.", cause: .noAudio); return }
-                if fromHoldShortcut {
-                    let chord = shortcut.chordState(dictationShortcut)
-                    if gesture.poll(chordHeld: shortcut.isHeld(dictationShortcut)) == .stop {
-                        stop(cause: .holdWatchdog, hardwareChord: chord); return
+                if ContinuousClock.now >= nextSafetyCheck {
+                    nextSafetyCheck = .now.advanced(by: .milliseconds(50))
+                    if fromHoldShortcut {
+                        let chord = shortcut.chordState(dictationShortcut)
+                        if gesture.poll(chordHeld: shortcut.isHeld(dictationShortcut)) == .stop {
+                            stop(cause: .holdWatchdog, hardwareChord: chord); return
+                        }
                     }
+                    if IsSecureEventInputEnabled() { cancel(reason: "Protected input became active. Recording canceled.", cause: .secureInput); return }
+                    if AVCaptureDevice.authorizationStatus(for: .audio) != .authorized { cancel(reason: "Microphone access changed. Recording canceled.", cause: .microphonePermission); return }
                 }
-                if IsSecureEventInputEnabled() { cancel(reason: "Protected input became active. Recording canceled.", cause: .secureInput); return }
-                if AVCaptureDevice.authorizationStatus(for: .audio) != .authorized { cancel(reason: "Microphone access changed. Recording canceled.", cause: .microphonePermission); return }
                 if ring.status != 0 || ContinuousClock.now >= deadline {
                     if ring.status == 2 { forcedRecovery = "Recording stopped because speech processing fell behind. Review the captured words before using them." }
                     else { message = "Five-minute limit reached. Finishing your words…"; announce("Five-minute limit reached. Recording stopped") }
                     stop(cause: ring.status == 2 ? .bufferOverflow : .durationLimit); return
                 }
+                let pollInterval = Duration.milliseconds(audioFlowing ? 50 : 10)
+                let untilSafetyCheck = ContinuousClock.now.duration(to: nextSafetyCheck)
+                try? await Task.sleep(for: min(pollInterval, max(.zero, untilSafetyCheck)))
             }
         }
     }
@@ -1679,7 +1708,7 @@ final class AppModel: ObservableObject {
     func startNoteRecording(_ noteID: UUID) {
         guard !editingShortcut, !isRecordingNote, notes.contains(where: { $0.id == noteID }) else { return }
         guard !meetings.isOpen else { notesMessage = Self.meetingNoteRefusal; announce(notesMessage); return }
-        refreshPermissions(mayRegisterShortcut: true)
+        refreshPermissions()
         guard canStart else {
             notesMessage = phase == .recovery ? "Review your pending dictation first." : modelBusy || workerBusy ? readinessWaitMessage
                 : !modelInstalled || !microphoneAllowed ? "Finish setup before recording." : !selectedInputAvailable ? "Your selected microphone is unavailable." : "Check the local speech model in Settings."
@@ -2225,7 +2254,7 @@ extension AppModel: MeetingHost {
     /// What holds capture, in order, before whether Within is ready.
     func meetingStartRefusal() -> String? {
         if let holder = meetingCaptureHolder { return holder }
-        refreshPermissions(mayRegisterShortcut: true)
+        refreshPermissions()
         return meetingReadinessRefusal
     }
     fileprivate var meetingCaptureHolder: String? {

@@ -43,13 +43,13 @@ final class CaptureEngine {
             guard let unit = input.audioUnit else { throw CaptureFailure.device }
             didReach(.audioInputReady)
             if !deviceUID.isEmpty {
-                guard let selected = Self.devices().first(where: { $0.id == deviceUID }) else { throw CaptureFailure.device }
+                guard let selected = Self.inputDevice(forUID: deviceUID) else { throw CaptureFailure.device }
                 // Reapplying the current device is unnecessary and may reconfigure the I/O unit.
-                if Self.currentDevice(unit) != selected.objectID {
-                    var device = selected.objectID
+                if Self.currentDevice(unit) != selected {
+                    var device = selected
                     guard AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &device, UInt32(MemoryLayout<AudioDeviceID>.size)) == noErr else { throw CaptureFailure.device }
                 }
-                guard Self.currentDevice(unit) == selected.objectID else { throw CaptureFailure.device }
+                guard Self.currentDevice(unit) == selected else { throw CaptureFailure.device }
             }
             guard let initialDevice = Self.currentDevice(unit), Self.deviceIsAvailable(initialDevice) else { throw CaptureFailure.device }
             didReach(.audioDeviceSelected)
@@ -130,6 +130,31 @@ final class CaptureEngine {
         activeDeviceUID = ""; mayReuseEngine = false
     }
 
+    /// Resolve just the requested route. Querying the picker also reads every device's display name.
+    static func inputDevice(forUID uid: String) -> AudioDeviceID? {
+        let device: AudioDeviceID
+        if uid.isEmpty {
+            var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice,
+                mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+            var id = AudioDeviceID(kAudioObjectUnknown)
+            var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+            guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &id) == noErr,
+                  id != kAudioObjectUnknown else { return nil }
+            device = id
+        } else {
+            guard let id = SystemOutput.device(forUID: uid) else { return nil }
+            device = id
+        }
+        return deviceIsAvailable(device) && hasInputStreams(device) ? device : nil
+    }
+
+    private static func hasInputStreams(_ device: AudioDeviceID) -> Bool {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams,
+            mScope: kAudioDevicePropertyScopeInput, mElement: kAudioObjectPropertyElementMain)
+        var size: UInt32 = 0
+        return AudioObjectGetPropertyDataSize(device, &address, 0, nil, &size) == noErr && size > 0
+    }
+
     static func devices() -> [MicrophoneDevice] {
         var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
         var size: UInt32 = 0
@@ -137,9 +162,7 @@ final class CaptureEngine {
         var ids = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.size)
         guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &ids) == noErr else { return [] }
         return ids.compactMap { id in
-            var streamsAddress = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams, mScope: kAudioDevicePropertyScopeInput, mElement: kAudioObjectPropertyElementMain)
-            var streamsSize: UInt32 = 0
-            guard AudioObjectGetPropertyDataSize(id, &streamsAddress, 0, nil, &streamsSize) == noErr, streamsSize > 0 else { return nil }
+            guard hasInputStreams(id) else { return nil }
             func string(_ selector: AudioObjectPropertySelector) -> String? {
                 var property = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
                 var result: Unmanaged<CFString>?

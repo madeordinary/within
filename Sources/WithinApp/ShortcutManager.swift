@@ -6,9 +6,9 @@ import WithinCore
 final class ShortcutManager {
     private var reference: EventHotKeyRef?
     private var handler: EventHandlerRef?
-    var onDown: (() -> Void)?
+    var onDown: ((TimeInterval) -> Void)?
     var onUp: (() -> Void)?
-    var onTap: (() -> Void)?
+    var onTap: ((TimeInterval) -> Void)?
     var onInterrupted: (() -> Void)?
     var activationMode: (() -> ActivationMode)?
     private var registrationID: UInt32 = 10
@@ -38,7 +38,7 @@ final class ShortcutManager {
                 if key.id == 2 {
                     if GetEventKind(event) == UInt32(kEventHotKeyPressed) { owner.onEscape?() }
                 } else if key.id == owner.registrationID, owner.reference != nil {
-                    if GetEventKind(event) == UInt32(kEventHotKeyPressed) { owner.onDown?() }
+                    if GetEventKind(event) == UInt32(kEventHotKeyPressed) { owner.onDown?(GetEventTime(event)) }
                     else { owner.onUp?() }
                 }
             }
@@ -164,9 +164,9 @@ final class ShortcutManager {
     }
     private func emit(_ action: ModifierShortcutAction?) {
         switch action {
-        case .press: if modifierMode == .hold { onDown?() }
+        case .press: if modifierMode == .hold { onDown?(modifierPressedAt) }
         case .release: onUp?()
-        case .tap: if modifierMode == .toggle { onTap?() }
+        case .tap: if modifierMode == .toggle { onTap?(modifierPressedAt) }
         case .cancel: onInterrupted?()
         case nil: break
         }
