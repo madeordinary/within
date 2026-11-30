@@ -51,6 +51,7 @@ Sources/WithinApp/NativeChecks.swift
 Sources/WithinApp/OfflineProbe.swift
 Sources/WithinApp/PreviewRenderer.swift
 Sources/WithinApp/Resources/model-manifest.json
+Sources/WithinApp/Resources/within-mark.svg
 Sources/WithinApp/ShortcutManager.swift
 Sources/WithinApp/SpeechSafetyCheck.swift
 Sources/WithinApp/SystemOutput.swift

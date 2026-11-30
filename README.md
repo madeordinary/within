@@ -1,7 +1,7 @@
 # Within, by Made Ordinary
 
 <p align="center">
-  <img src="docs/brand/within-logo.png" alt="Within" width="180">
+  <img src="https://raw.githubusercontent.com/madeordinary/within/main/docs/brand/within-logo.png" alt="Within app icon" width="144" height="144">
 </p>
 
 Native macOS dictation with on-device transcription and explicit control over recording, insertion, and copying.

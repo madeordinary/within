@@ -132,10 +132,16 @@ private struct Keycap: View {
 }
 
 struct Brand: View {
+    private static let mark: NSImage = {
+        guard let url = Bundle.module.url(forResource: "within-mark", withExtension: "svg"),
+              let image = NSImage(contentsOf: url) else { return NSImage() }
+        return image
+    }()
     var compact = false
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: "waveform.path").font(.system(size: compact ? 16 : 27, weight: .medium))
+            Image(nsImage: Self.mark).renderingMode(.template).resizable().scaledToFit()
+                .frame(width: compact ? 27 : 42, height: compact ? 27 : 42)
                 .foregroundStyle(Palette.accent).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text("within").font(.system(size: compact ? 17 : 29, weight: .semibold)).tracking(-0.6)
