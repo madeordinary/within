@@ -75,20 +75,36 @@ struct ActivationControls: View {
 struct ShortcutControl: View {
     @ObservedObject var model: AppModel
     var hero = false
+    private var gestureHint: String {
+        model.mode == .hold ? "Hold to talk. Release to finish." : "Press once to start, again to finish."
+    }
     @State private var recordingShortcut = false
     var body: some View {
         Group {
             if hero {
-                VStack(spacing: 16) {
-                    Keycaps(shortcut: model.dictationShortcut, large: true)
-                    Button("Change shortcut…") { recordingShortcut = model.beginShortcutEditing() }.quietAction()
-                        .accessibilityLabel("Change dictation shortcut")
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack {
+                        Text("Dictation shortcut").font(.headline)
+                        Spacer()
+                        Button("Change…") { recordingShortcut = model.beginShortcutEditing() }
+                            .buttonStyle(.link).accessibilityLabel("Change dictation shortcut")
+                    }
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 16) {
+                            Keycaps(shortcut: model.dictationShortcut, large: true)
+                            Text(gestureHint).font(.callout).foregroundStyle(Palette.secondary)
+                        }.fixedSize()
+                        VStack(alignment: .leading, spacing: 10) {
+                            Keycaps(shortcut: model.dictationShortcut)
+                            Text(gestureHint).font(.callout).foregroundStyle(Palette.secondary)
+                        }
+                    }
                 }
             } else {
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Shortcut").font(.system(size: 13, weight: .medium))
-                        Text(model.mode == .hold ? "Hold to talk. Release to finish." : "Press once to start, again to finish.")
+                        Text(gestureHint)
                             .font(.system(size: 11)).foregroundStyle(Palette.secondary)
                     }
                     Spacer(minLength: 8)

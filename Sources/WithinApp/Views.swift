@@ -256,11 +256,15 @@ struct MainView: View {
                             Button("Continue setup") { model.showSetup?() }.primaryAction()
                         }.withinSurface()
                     } else {
-                        VStack(alignment: .leading, spacing: 12) {
-                            ShortcutControl(model: model)
-                            Divider()
-                            MicrophoneControls(model: model)
-                        }.withinSurface(padding: 16)
+                        VStack(alignment: .leading, spacing: 0) {
+                            ShortcutControl(model: model, hero: true).padding(18)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Palette.tint)
+                            MicrophoneControls(model: model).padding(14)
+                        }
+                        .background(Palette.surface)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Palette.line))
                         if !model.accessibilityAllowed {
                             PermissionRow(title: "Accessibility", detail: "Allow insertion into other apps. Practice and Copy are available without it.", allowed: false, action: model.requestAccessibility)
                         }
@@ -394,9 +398,11 @@ struct SessionStatusView: View {
                     .accessibilityHidden(true)
                 Text(model.phase == .recording ? (model.audioFlowing ? "Microphone on · \(Int(model.elapsed))s" : "Starting microphone…") : "Microphone off")
                     .font(.system(size: 12, weight: .semibold))
-                Text(model.message).font(.system(size: 12)).foregroundStyle(Palette.secondary).lineLimit(2)
-                    .accessibilityFocused($messageFocused)
-            }.padding(.horizontal, 12).padding(.vertical, 7)
+                if !model.message.isEmpty {
+                    Text(model.message).font(.system(size: 12)).foregroundStyle(Palette.secondary).lineLimit(2)
+                }
+            }.accessibilityElement(children: .combine).accessibilityFocused($messageFocused)
+                .padding(.horizontal, 12).padding(.vertical, 7)
                 .background(Palette.tint.opacity(0.5), in: Capsule())
             Spacer(minLength: 6)
             if model.phase == .recovery { Button("Review words") { model.showRecovery?() }.primaryAction() }
@@ -699,7 +705,7 @@ struct PillView: View {
     }
     var body: some View {
         HStack(spacing: 12) {
-            if model.phase == .recording {
+            if model.phase == .recording && model.audioFlowing {
                 LevelBars(levels: levels.isEmpty ? LevelBars.seed(Double(model.level)) : levels, color: mint)
                     .accessibilityElement().accessibilityLabel("Microphone level")
                     .accessibilityValue("\(Int(model.level * 100)) percent")
