@@ -20,7 +20,8 @@ final class ShortcutManager {
     private var modifierPressedAt: TimeInterval = 0
     private var modifierMode: ActivationMode = .hold
     private var missingReleaseSince: TimeInterval?
-    private let modifierArmDelay: TimeInterval = 0.35
+    // A deliberate solo hold arms sooner. Toggle still accepts the same range of short taps.
+    private var modifierArmDelay: TimeInterval { modifierMode == .hold ? 0.18 : 0.35 }
     private var escapeMonitor: Any?
     private var escapeReference: EventHotKeyRef?
     private var onEscape: (() -> Void)?
@@ -101,7 +102,7 @@ final class ShortcutManager {
         modifierTimer?.invalidate()
         // Only polls during the selected key press. No idle keyboard polling.
         let generation = registrationID
-        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: modifierMode == .hold ? 0.03 : 0.05, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 if self?.registrationID == generation { self?.pollModifier(binding) }
             }

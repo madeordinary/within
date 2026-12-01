@@ -64,6 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             model.dismissRecovery = { [weak self] in self?.dismissRecovery() }
             model.stateChanged = { [weak self] in self?.refreshStatus() }
             makeMenu()
+            prepareRecordingPanel()
             localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 // Escape never cancels a note recording or a meeting; their own controls end them.
                 guard event.keyCode == 53, let self, self.model.phase != .ready, !self.model.isRecordingNote, self.model.activeCapture != .meeting else { return event }
@@ -469,18 +470,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         guard model.phase == .recovery else { return }
         navigate(to: .recovery)
     }
+    /// Construct the hidden feedback view at launch, before the first shortcut needs it.
+    private func prepareRecordingPanel() {
+        let panel = RecordingPanel(contentRect: NSRect(x: 0, y: 0, width: PillView.width, height: PillView.height), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.level = .floating; panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = true
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]; panel.hidesOnDeactivate = false
+        panel.contentView = NSHostingView(rootView: PillView(model: model))
+        pill = panel
+    }
+
     private func refreshStatus() {
         let look = Self.statusAppearance(model)
         statusItem?.button?.image = NSImage(systemSymbolName: look.symbol, accessibilityDescription: look.description)
         statusItem?.button?.toolTip = look.toolTip
         refreshStatusMenu()
         if Self.showsPill(model) {
-            if pill == nil {
-                let panel = RecordingPanel(contentRect: NSRect(x: 0, y: 0, width: PillView.width, height: PillView.height), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-                panel.level = .floating; panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = true
-                panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]; panel.hidesOnDeactivate = false
-                panel.contentView = NSHostingView(rootView: PillView(model: model)); pill = panel
-            }
             if let frame = NSScreen.main?.visibleFrame { pill?.setFrameOrigin(NSPoint(x: frame.midX - PillView.width / 2, y: frame.minY + 28)) }
             pill?.orderFrontRegardless()
         } else { pill?.orderOut(nil) }

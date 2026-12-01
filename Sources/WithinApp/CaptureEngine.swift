@@ -14,6 +14,8 @@ final class CaptureEngine {
     private var engine: AVAudioEngine?
     private var stoppedEngine: AVAudioEngine?
     private var stoppedDeviceUID: String?
+    private var stoppedDeviceID: AudioDeviceID?
+    private var activeDeviceID: AudioDeviceID?
     private var activeDeviceUID = ""
     private var captureID: UUID?
     private var mayReuseEngine = false
@@ -28,10 +30,12 @@ final class CaptureEngine {
 
     func start(deviceUID: String, limits: CaptureLimits = .dictation, didReach: (RecordingStartupStage) -> Void = { _ in }) throws -> AudioRing {
         guard engine == nil, AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { throw CaptureFailure.permission }
-        // Retain only an already-stopped object for the exact explicitly selected input.
-        // The system-default route is rebuilt so an idle default-device change is honored.
+        // Resolve the route again on every press, including the current system default.
+        guard let selected = Self.inputDevice(forUID: deviceUID) else { throw CaptureFailure.device }
         let engine: AVAudioEngine
-        if !deviceUID.isEmpty, stoppedDeviceUID == deviceUID, let stoppedEngine, !stoppedEngine.isRunning {
+        if stoppedDeviceUID == deviceUID, stoppedDeviceID == selected,
+           let stoppedEngine, !stoppedEngine.isRunning,
+           stoppedEngine.inputNode.audioUnit.flatMap(Self.currentDevice) == selected {
             engine = stoppedEngine
         } else { engine = AVAudioEngine() }
         preventReuse()
@@ -43,7 +47,6 @@ final class CaptureEngine {
             guard let unit = input.audioUnit else { throw CaptureFailure.device }
             didReach(.audioInputReady)
             if !deviceUID.isEmpty {
-                guard let selected = Self.inputDevice(forUID: deviceUID) else { throw CaptureFailure.device }
                 // Reapplying the current device is unnecessary and may reconfigure the I/O unit.
                 if Self.currentDevice(unit) != selected {
                     var device = selected
@@ -51,7 +54,9 @@ final class CaptureEngine {
                 }
                 guard Self.currentDevice(unit) == selected else { throw CaptureFailure.device }
             }
-            guard let initialDevice = Self.currentDevice(unit), Self.deviceIsAvailable(initialDevice) else { throw CaptureFailure.device }
+            guard let initialDevice = Self.currentDevice(unit), initialDevice == selected,
+                  Self.deviceIsAvailable(initialDevice) else { throw CaptureFailure.device }
+            activeDeviceID = initialDevice
             didReach(.audioDeviceSelected)
             let inputFormat = input.inputFormat(forBus: 0)
             let format = input.outputFormat(forBus: 0)
@@ -111,7 +116,7 @@ final class CaptureEngine {
     }
 
     func preventReuse() {
-        stoppedEngine = nil; stoppedDeviceUID = nil; mayReuseEngine = false
+        stoppedEngine = nil; stoppedDeviceUID = nil; stoppedDeviceID = nil; mayReuseEngine = false
     }
 
     func stop(reusingStoppedEngine: Bool = true) {
@@ -121,13 +126,13 @@ final class CaptureEngine {
         if tapInstalled { engine?.inputNode.removeTap(onBus: 0); tapInstalled = false }
         ring?.close()
         if let engine {
-            if reusingStoppedEngine, mayReuseEngine, !engine.isRunning, !activeDeviceUID.isEmpty {
-                stoppedEngine = engine; stoppedDeviceUID = activeDeviceUID
+            if reusingStoppedEngine, mayReuseEngine, !engine.isRunning, let activeDeviceID {
+                stoppedEngine = engine; stoppedDeviceUID = activeDeviceUID; stoppedDeviceID = activeDeviceID
             } else { preventReuse() }
         } else if !reusingStoppedEngine { preventReuse() }
         engine = nil
         ring = nil
-        activeDeviceUID = ""; mayReuseEngine = false
+        activeDeviceUID = ""; activeDeviceID = nil; mayReuseEngine = false
     }
 
     /// Resolve just the requested route. Querying the picker also reads every device's display name.

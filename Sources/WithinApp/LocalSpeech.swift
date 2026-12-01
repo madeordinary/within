@@ -33,6 +33,7 @@ actor LocalSpeech {
     }
 
     func prepare(directory: URL, manifest: ModelManifest) async throws {
+        try Task.checkCancellation()
         guard stream == nil, namedStreams.isEmpty, !startingSession else { throw SpeechFailure.busy }
         do {
             try verification.verify(manifest, at: directory, force: models == nil)

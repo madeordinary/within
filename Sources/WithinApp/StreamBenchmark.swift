@@ -36,12 +36,22 @@ func streamBenchmark() async {
         let start = clock.now
         try await speech.prepare(directory: URL(fileURLWithPath: CommandLine.arguments[2]), manifest: manifest)
         let loaded = clock.now
-        try await speech.begin()
         let ring = AudioRing(capacity: Int(rate * 20), sampleLimit: UInt64(rate * 300))
-        let recognition = Task { try await speech.consume(ring, sampleRate: rate) }
         let recordingStart = clock.now
         let block = Int(rate / 10)
-        for offset in stride(from: 0, to: samples.count, by: block) {
+        // Exercise the dictation startup order with a known first block already in memory.
+        let first = min(block, samples.count)
+        let firstStatus = samples.withUnsafeBufferPointer { ring.push($0.baseAddress!, count: first) }
+        guard firstStatus == 0 else { throw SpeechFailure.format }
+        let recognition = Task {
+            let start = clock.now
+            try await speech.begin()
+            let ready = clock.now
+            let text = try await speech.consume(ring, sampleRate: rate)
+            return (text, start, ready)
+        }
+        try await clock.sleep(until: recordingStart.advanced(by: .seconds(Double(first) / rate)))
+        for offset in stride(from: first, to: samples.count, by: block) {
             let count = min(block, samples.count - offset)
             let status = samples.withUnsafeBufferPointer { ring.push($0.baseAddress!.advanced(by: offset), count: count) }
             if status != 0 { break }
@@ -50,7 +60,7 @@ func streamBenchmark() async {
         }
         ring.close()
         let stopped = clock.now
-        let text = try await recognition.value
+        let (text, decoderStart, decoderReady) = try await recognition.value
         let finished = clock.now
         guard OfflineProbe.requestCount == 0, ring.status != 2 else { throw SpeechFailure.unexpectedNetwork }
         func seconds(_ from: ContinuousClock.Instant, _ to: ContinuousClock.Instant) -> Double {
@@ -60,6 +70,7 @@ func streamBenchmark() async {
         let report: [String: Any] = ["fixtureOnly": true, "pacedAtRealTime": true, "sdkOfflineMode": ModelHub.offlineMode,
             "audioSeconds": Double(samples.count) / rate, "capturedSeconds": Double(ring.samplesCaptured) / rate,
             "loadSeconds": seconds(start, loaded), "captureWallSeconds": seconds(recordingStart, stopped),
+            "decoderSetupSeconds": seconds(decoderStart, decoderReady), "samplesBufferedBeforeDecoder": first,
             "releaseToResultSeconds": seconds(stopped, finished), "ringCapacitySamples": ring.capacity,
             "ringFinalStatus": ring.status, "peakResidentBytes": usage.ru_maxrss, "interceptedNetworkRequests": OfflineProbe.requestCount,
             "syntheticFixtureTranscript": text, "modelRevision": manifest.revision]

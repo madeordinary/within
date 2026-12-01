@@ -173,6 +173,8 @@ final class AppModel: ObservableObject {
     private var pulse: Task<Void, Never>?
     private var unloadAfterSession = false
     private var unloading = false
+    private var unlockWarmup: Task<Void, Never>?
+    private var underMemoryPressure = false
     private var meetingsBase: URL?
     private var meetingObservers: [AnyCancellable] = []
     private var meetingWasOpen = false
@@ -487,6 +489,7 @@ final class AppModel: ObservableObject {
         // The button is disabled with this reason shown; the model's status line keeps describing the model.
         guard !meetings.isOpen else { announce(Self.meetingModelRefusal); return }
         guard !modelBusy, !workerBusy, phase == .ready else { return }
+        unlockWarmup?.cancel()
         capture.preventReuse()
         modelBusy = true
         modelTask = Task { [weak self] in
@@ -520,18 +523,18 @@ final class AppModel: ObservableObject {
         guard !meetings.isOpen else { refuseDictationDuringMeeting(); return }
         let requestedAt = ContinuousClock.now
         let recognitionDelay = eventUptime.map { ProcessInfo.processInfo.systemUptime - $0 }
-        var inputReady = selectedInputAvailable
         if !previewMode {
             refreshCapturePermissions(mayRegisterShortcut: !fromShortcut)
-            inputReady = CaptureEngine.inputDevice(forUID: microphoneUID) != nil
-            if inputReady != selectedInputAvailable { refreshInputList() }
+            // A newly connected input may not have reached Settings yet. The capture
+            // engine resolves and validates the actual route immediately before use.
+            if !selectedInputAvailable { refreshInputList() }
         }
-        guard canStart, inputReady else {
+        guard canStart else {
             if phase == .recovery { showRecovery?() }
             else if phase != .ready { announce(message) }
             else if modelBusy || workerBusy { message = readinessWaitMessage; announce(message) }
             else if !modelInstalled || !microphoneAllowed { message = "Finish setup before you dictate."; showMain?() }
-            else if !inputReady || !selectedInputAvailable { message = "Your selected microphone is unavailable. Reconnect it or choose another in Settings."; showMain?() }
+            else if !selectedInputAvailable { message = "Your selected microphone is unavailable. Reconnect it or choose another in Settings."; showMain?() }
             else if !modelVerified { message = "Check the local speech model in Settings."; showModelSettings?() }
             notify()
             return
@@ -579,10 +582,6 @@ final class AppModel: ObservableObject {
                 try Task.checkCancellation()
                 guard session.isCurrent(id) else { throw CancellationError() }
                 startupDiagnostics.mark(.modelReady)
-                try await speech.begin()
-                try Task.checkCancellation()
-                guard session.isCurrent(id) else { throw CancellationError() }
-                startupDiagnostics.mark(.speechReady)
                 guard !IsSecureEventInputEnabled() else { throw CaptureFailure.protectedInput }
                 if let target, target.evidence(forCompatibilityPaste: pasteChosenForSession).blockReason != nil { throw CaptureFailure.targetChanged }
                 startupDiagnostics.mark(.targetRechecked)
@@ -593,6 +592,12 @@ final class AppModel: ObservableObject {
                 message = "Starting microphone…"; notify()
                 startupDiagnostics.mark(.recordingPublished)
                 startPulse(ring: ring, sampleRate: rate, id: id)
+                // The verified model is ready. Keep the first words in the bounded ring
+                // while the recognizer creates this utterance's decoder state.
+                try await speech.begin()
+                try Task.checkCancellation()
+                guard session.isCurrent(id) else { throw CancellationError() }
+                startupDiagnostics.mark(.speechReady)
                 let text = try await speech.consume(ring, sampleRate: rate)
                 try Task.checkCancellation()
                 guard session.isCurrent(id) else { throw CancellationError() }
@@ -630,6 +635,10 @@ final class AppModel: ObservableObject {
                     message = error is CancellationError ? "Canceled. Microphone off." : "Dictation stopped. Audio was discarded. Check the microphone and local model, then try again."
                     if case CaptureFailure.protectedInput = error { message = "Protected input is active. Microphone off." }
                     if case CaptureFailure.targetChanged = error { message = "The destination changed before recording. Choose your text field and try again." }
+                    if case CaptureFailure.device = error {
+                        refreshInputList()
+                        message = "Your selected microphone is unavailable. Reconnect it or choose another in Settings."
+                    }
                     announce(message)
                 }
             }
@@ -1891,24 +1900,43 @@ final class AppModel: ObservableObject {
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(screenUnlocked), name: NSNotification.Name("com.apple.screenIsUnlocked"), object: nil)
         observers.append(workspace.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
             MainActor.assumeIsolated {
-                guard let self else { return }
-                self.refreshPermissions()
-                if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-                   let target = self.target, app.processIdentifier != target.application.processIdentifier { target.markFocusChanged() }
+                guard let self, let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+                if let target = self.target, app.processIdentifier != target.application.processIdentifier { target.markFocusChanged() }
+                // Switching to a text editor often immediately precedes the shortcut.
+                // Refresh the picker and login-item UI when Within becomes frontmost.
+                if app.processIdentifier == ProcessInfo.processInfo.processIdentifier { self.refreshPermissions() }
+                else { self.refreshCapturePermissions(mayRegisterShortcut: true) }
             }
         })
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(screenLocked), name: NSNotification.Name("com.apple.screenIsLocked"), object: nil)
-        memoryPressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        memoryPressure = DispatchSource.makeMemoryPressureSource(eventMask: [.normal, .warning, .critical], queue: .main)
         memoryPressure?.setEventHandler { [weak self] in
             MainActor.assumeIsolated {
-                guard let self else { return }
-                self.requestUnload()
+                guard let self, let event = self.memoryPressure?.data else { return }
+                self.underMemoryPressure = !event.intersection([.warning, .critical]).isEmpty
+                if self.underMemoryPressure { self.requestUnload() }
             }
         }
         memoryPressure?.resume()
     }
     @objc private func screenLocked() { cancelForBoundary() }
-    @objc private func screenUnlocked() { boundaryEnded() }
+    @objc private func screenUnlocked() {
+        boundaryEnded()
+        guard !previewMode, modelInstalled, modelVerified, !underMemoryPressure, !modelBusy,
+              !workerBusy, phase == .ready, !meetings.isOpen, unlockWarmup == nil else { return }
+        // Lock releases the models. Restore the verified speech model after an actual
+        // unlock so the next shortcut can use it. This path has no capture APIs.
+        unlockWarmup = Task { [weak self] in
+            guard let self else { return }
+            defer { unlockWarmup = nil }
+            do {
+                try Task.checkCancellation()
+                try await speech.prepare(directory: store.directory, manifest: manifest)
+            } catch is IntegrityError {
+                if !Task.isCancelled { invalidateModelVerification() }
+            } catch { /* Explicit dictation retries normal preparation. */ }
+        }
+    }
     /// Unlock, wake or the session active again: reminders may offer again, and a meeting a boundary paused says so.
     private func boundaryEnded() {
         meetingWatcher.boundaryEnded()
@@ -1953,6 +1981,7 @@ final class AppModel: ObservableObject {
         announce("Meeting notes paused: \(detail). Microphone off.")
     }
     func requestUnload() {
+        unlockWarmup?.cancel()
         capture.preventReuse()
         // An unload already running covers a second request, such as a meeting's own after a lock. A meeting between
         // stretches, such as a rollover saving before its next one, holds no session but would fail without the models.
@@ -2231,6 +2260,7 @@ final class AppModel: ObservableObject {
                    MeetingSegment(source: .you, offset: 20, text: "Happy to be here.")],
         stretches: [MeetingStretch(start: 0, sources: [.you, .others])])
     func shutdown() {
+        unlockWarmup?.cancel()
         // Before anything else, so quitting never leaves a meeting source running.
         meetings.emergencyStop()
         meetingWatcher.update(on: false)
