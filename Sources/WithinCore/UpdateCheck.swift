@@ -8,11 +8,12 @@ public struct ReleaseInfo: Equatable, Sendable {
     public let pageURL: URL
     /// The release's DMG on GitHub, when it has exactly one; the browser downloads it directly.
     public let downloadURL: URL?
+    public let appcastURL: URL?
     public let build: Int
     public let prerelease: Bool
-    public init(tag: String, title: String, notes: String, pageURL: URL, downloadURL: URL? = nil, build: Int, prerelease: Bool) {
+    public init(tag: String, title: String, notes: String, pageURL: URL, downloadURL: URL? = nil, appcastURL: URL? = nil, build: Int, prerelease: Bool) {
         self.tag = tag; self.title = title; self.notes = notes; self.pageURL = pageURL; self.downloadURL = downloadURL
-        self.build = build; self.prerelease = prerelease
+        self.appcastURL = appcastURL; self.build = build; self.prerelease = prerelease
     }
 }
 
@@ -45,8 +46,9 @@ public enum UpdateCheck {
                   let page = (entry["html_url"] as? String).flatMap(URL.init(string:)),
                   page.scheme == "https", page.host?.lowercased() == "github.com" else { return nil }
             let notes = String((entry["body"] as? String ?? "").prefix(maximumNotesLength))
+            let assets = entry["assets"] as? [[String: Any]] ?? []
             return ReleaseInfo(tag: tag, title: entry["name"] as? String ?? tag, notes: notes, pageURL: page,
-                               downloadURL: diskImage(in: entry["assets"] as? [[String: Any]] ?? [], tag: tag),
+                               downloadURL: diskImage(in: assets, tag: tag), appcastURL: appcast(in: assets, tag: tag),
                                build: build, prerelease: entry["prerelease"] as? Bool ?? false)
         }
         guard let newest = releases.max(by: { $0.build < $1.build }) else { return .noReleases }
@@ -93,6 +95,15 @@ public enum UpdateCheck {
             return url
         }
         return images.count == 1 ? images[0] : nil
+    }
+
+    static func appcast(in assets: [[String: Any]], tag: String) -> URL? {
+        guard tag.range(of: #"^v[0-9]+(?:\.[0-9]+)*-build[0-9]+$"#, options: .regularExpression) != nil else { return nil }
+        let expected = "https://github.com/madeordinary/within/releases/download/\(tag)/appcast.xml"
+        return assets.contains {
+            $0["name"] as? String == "appcast.xml" && $0["state"] as? String == "uploaded" &&
+            $0["browser_download_url"] as? String == expected
+        } ? URL(string: expected) : nil
     }
 
     public static let weeklyInterval: TimeInterval = 7 * 86_400

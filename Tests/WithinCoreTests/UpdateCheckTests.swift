@@ -70,6 +70,22 @@ final class UpdateCheckTests: XCTestCase {
         XCTAssertNil(download([asset("A.dmg", base + "A.dmg"), asset("B.dmg", base + "B.dmg")]))
     }
 
+    func testInstallerUsesOnlyTheChosenReleasesUploadedFeed() {
+        let tag = "v0.1.0-build21"
+        let expected = "https://github.com/madeordinary/within/releases/download/\(tag)/appcast.xml"
+        func feed(_ url: String, state: String = "uploaded") -> URL? {
+            var release = entry(tag)
+            release["assets"] = [["name": "appcast.xml", "state": state, "browser_download_url": url]]
+            guard case .available(let item) = UpdateCheck.evaluate(statusCode: 200, data: releases([release]), currentBuild: 20) else { return nil }
+            return item.appcastURL
+        }
+        XCTAssertEqual(feed(expected)?.absoluteString, expected)
+        XCTAssertNil(feed(expected, state: "new"))
+        XCTAssertNil(feed(expected.replacingOccurrences(of: tag, with: "v0.1.0-build20")))
+        XCTAssertNil(feed(expected.replacingOccurrences(of: "github.com", with: "example.com")))
+        XCTAssertNil(feed(expected + "?redirect=elsewhere"))
+    }
+
     func testNotesAreShownAsPlainTextWithoutTheRepeatedTitle() {
         let build13 = "Within 0.1.0 (build 13), engineering preview.\n\nNot signed yet.\n\nChanges:\n- Mute this Mac's sound\n- Add benchmarks"
         XCTAssertEqual(UpdateCheck.displayNotes(build13), "Not signed yet.\n\nChanges:\n• Mute this Mac's sound\n• Add benchmarks")

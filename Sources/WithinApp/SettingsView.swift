@@ -521,7 +521,7 @@ struct HelpView: View {
                 }
                 help("Check the selected microphone", icon: "mic", text: "If an input disappears, reconnect it or choose another in Settings → Audio. Within does not switch devices or restart capture silently.")
                 help("One window, fewer interruptions", icon: "macwindow", text: "Dictation, Settings and Help share this window’s sidebar. Command-comma opens Settings. Closing the window leaves Within in the Dock and menu bar; Quit Within exits completely and asks before discarding active or pending dictation.")
-                help("Made to stay local", icon: "lock.shield", text: "The speech model is a separate, explicit download. Dictation itself runs on your Mac. No recordings are saved. Dictation history is kept only if you turn it on, only on this Mac, for as long as you choose. This engineering preview has no automatic updater.")
+                help("Made to stay local", icon: "lock.shield", text: "The speech model is a separate, explicit download. Dictation itself runs on your Mac. No recordings are saved. Dictation history is kept only if you turn it on, only on this Mac, for as long as you choose. You choose when to check for and install app updates.")
             }.padding(.horizontal, 32).padding(.vertical, 30).frame(maxWidth: .infinity, alignment: .leading)
         }.frame(minWidth: 460, minHeight: 420).foregroundStyle(Palette.text).tint(Palette.accent)
     }
@@ -533,15 +533,9 @@ struct HelpView: View {
     }
 }
 
-/// Explicit or opt-in weekly checks. Download hands the DMG to the browser; nothing installs itself.
+/// Checking for a release and installing it are separate user choices.
 struct UpdatesPanel: View {
     @ObservedObject var model: AppModel
-    /// Where this copy runs from, so the new one replaces it instead of landing beside it.
-    private var installFolder: String {
-        let folder = Bundle.main.bundleURL.deletingLastPathComponent().path
-        if folder.hasPrefix("/Volumes/") || folder.contains("/AppTranslocation/") { return "Applications" }
-        return (folder as NSString).abbreviatingWithTildeInPath
-    }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
@@ -559,11 +553,16 @@ struct UpdatesPanel: View {
                     if !notes.isEmpty {
                         Text(notes).font(.system(size: 12)).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
                     }
-                    HStack {
-                        Button("Download…") { NSWorkspace.shared.open(release.downloadURL ?? release.pageURL) }.primaryAction()
-                            .accessibilityHint(release.downloadURL == nil ? "Opens the release page in your browser" : "Downloads the update in your browser")
-                        Text("Then quit Within, open the download and drag Within over the copy in \(installFolder). Your settings, \(model.showsPersonalDictionary ? "dictionary, " : "")history and notes stay.")
-                            .font(.system(size: 11)).foregroundStyle(Palette.secondary).fixedSize(horizontal: false, vertical: true)
+                    if release.appcastURL != nil {
+                        HStack {
+                            Button("Install Update…", action: model.installUpdate).primaryAction()
+                                .disabled(!model.readyToInstallUpdate)
+                                .accessibilityHint("Opens the in-app installer")
+                            Text(model.readyToInstallUpdate ? "Within verifies the download and restarts when you choose to install." : "Finish your current work before installing.")
+                                .font(.system(size: 11)).foregroundStyle(Palette.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                    } else {
+                        Text("This release is available as a manual download on GitHub.").font(.callout)
                     }
                     Link("Release page ↗", destination: release.pageURL).font(.system(size: 11))
                 }

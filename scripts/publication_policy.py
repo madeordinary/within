@@ -107,6 +107,7 @@ docs/PUBLICATION.md
 docs/VALIDATION.md
 docs/brand/within-logo.png
 scripts/build.sh
+scripts/make-appcast.py
 scripts/download-development-model.py
 scripts/make-dmg-background.swift
 scripts/make-dmg.sh

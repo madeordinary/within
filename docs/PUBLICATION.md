@@ -40,9 +40,9 @@ To submit that disk image to Apple with a team App Store Connect API key, pass i
 ./scripts/release.sh --notarize --key "$NOTARY_KEY_PATH" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER"
 ```
 
-The command saves the submission ID, waits for acceptance, staples and validates the ticket, assesses both the DMG and its app with Gatekeeper, then writes `SHA256SUMS`. Rerun the same command to resume after an interruption. Keep signing keys and notarization receipts private. Only the final DMG and its checksum are release assets.
+The command saves the submission ID, waits for acceptance, staples and validates the ticket, assesses both the DMG and its app with Gatekeeper, then writes `SHA256SUMS`. Rerun the same command to resume after an interruption. Keep signing keys and notarization receipts private. From build 20 the release assets are the final DMG, its checksum and its signed Sparkle feed (`appcast.xml`). The notarization step generates the feed after stapling. It verifies the release Mac’s Within update key against the public key embedded in Info.plist and signs both the final DMG and the feed. Keep the private key in the release owner’s Keychain under the Sparkle account `com.madeordinary.Within` and maintain an owner-controlled backup. Do not publish key material. Upload all three assets to the same draft release before making it public.
 
-Before publishing, test the final browser-downloaded DMG on a clean Mac. Separately, replace build 17 in place with a synthetic note, optional history, and previously granted Microphone and Accessibility permissions. Record the prompts, confirm the saved items open, and dictate into an empty text field. Base upgrade instructions on those observations. Publish the verified DMG and checksum separately after approval.
+Before publishing, test the final browser-downloaded DMG on a clean Mac. Separately, replace build 17 in place with a synthetic note, optional history, and previously granted Microphone and Accessibility permissions. Record the prompts, confirm the saved items open, and dictate into an empty text field. Base upgrade instructions on those observations. Publish the verified release assets after approval.
 
 Release notes are shown in the app's Settings → About. Write them for people using Within: what changed for them, in plain words, and how to update.
 

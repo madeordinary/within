@@ -42,11 +42,21 @@ done
 mkdir -p "$bundle/Contents/Resources/ThirdPartyLicenses"
 cp Vendor/FluidAudio/LICENSE "$bundle/Contents/Resources/ThirdPartyLicenses/FluidAudio-APACHE-2.0.txt"
 cp Vendor/FluidAudio/ThirdPartyLicenses/* "$bundle/Contents/Resources/ThirdPartyLicenses/"
+sparkle="$within_root/.build/artifacts/within/Sparkle"
+framework="$bundle/Contents/Frameworks/Sparkle.framework"
+mkdir -p "$framework"
+rsync -a --delete "$sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework/" "$framework/"
+cp "$sparkle/LICENSE" "$bundle/Contents/Resources/ThirdPartyLicenses/Sparkle.txt"
 if [ "${1:-}" = "--distribution" ]; then
     # Files copied from a private checkout must be readable by other Mac accounts.
     chmod -R a+rX,go-w "$bundle"
 fi
+components="$framework/Versions/B"
+for helper in "$components"/XPCServices/*.xpc "$components/Autoupdate" "$components/Updater.app"; do
+    codesign --force --sign "${identity:--}" "${signing_options[@]}" --preserve-metadata=entitlements "$helper"
+done
+codesign --force --sign "${identity:--}" "${signing_options[@]}" "$framework"
 codesign --force --sign "${identity:--}" "${signing_options[@]}" --entitlements Entitlements.plist "$bundle"
 echo "Signed with ${identity:-an ad-hoc signature}." >&2
-codesign --verify --strict "$bundle"
+codesign --verify --deep --strict "$bundle"
 printf '%s\n' "$bundle"

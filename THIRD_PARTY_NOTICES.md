@@ -22,6 +22,10 @@ Within's original application code is MIT licensed. Third-party code and model w
 - The model weights are not bundled in the application and are not modified by Within. An explicit download fetches the exact converted files. Their signed-app manifest contains per-file SHA-256 and size. The conversion and quantization were performed by the model distributor, not by Within.
 - Credit and source/license links are also included in the app's About view. There is no endorsement by NVIDIA or Fluid Inference.
 
+## Sparkle
+
+Within uses Sparkle 2.10.1 to verify and install macOS app updates. The app includes the distribution’s full license and component notices in `ThirdPartyLicenses/Sparkle.txt`. [Sparkle source and license](https://github.com/sparkle-project/Sparkle/tree/2.10.1).
+
 ## Apple frameworks and symbols
 
 AppKit, SwiftUI, AVFoundation, AudioToolbox, Core Audio, Core ML, ApplicationServices, Carbon hotkey APIs, and system symbols are supplied by macOS and used under Apple's applicable platform terms. They are not redistributed as source dependencies.

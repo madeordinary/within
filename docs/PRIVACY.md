@@ -12,7 +12,7 @@ The app does not write audio to disk. Transcripts are written only to the option
 
 After recording, the app may retain the stopped audio-engine object for the same selected microphone. It stops the audio hardware and removes the tap. Buffered audio can finish transcription before it is released; the stopped engine retains no recording buffer and does not keep the microphone running between sessions.
 
-Pending words remain in memory for insertion or recovery. Practice text remains in its visible field until Clear or app exit. Lock/sleep cancels active capture; already-recovered words remain pending and their window is hidden. Model state may remain loaded until memory pressure, lock/sleep, removal, or quit.
+Pending words remain in memory for insertion or recovery. Practice text remains in its visible field until Clear or app exit. Lock/sleep cancels active capture; already-recovered words remain pending and their window is hidden. Model state may remain loaded until memory pressure, lock/sleep, removal, or quit. After unlock, Within may prepare the local speech model again with the microphone off.
 
 ## Optional dictation history
 
@@ -103,14 +103,15 @@ Compatibility paste is experimental and off by default. It is chosen before capt
 
 ## Network and storage
 
-The app has two network paths: **Download local model** and **update checks**. The model download contacts `huggingface.co` and allows HTTPS redirects within the `huggingface.co` and `hf.co` domain boundaries. The host receives an IP address, public model-file paths, and the app's user agent. No dictation content, app contents, account credentials, or persistent user ID are added. Downloads disable cookies, credential storage, and URL caching; files are size/hash checked before installation. About links open the browser only when clicked.
+The app has two network paths: **Download local model** and **app updates**. The model download contacts `huggingface.co` and allows HTTPS redirects within the `huggingface.co` and `hf.co` domain boundaries. The host receives an IP address, public model-file paths, and the app's user agent. No dictation content, app contents, account credentials, or persistent user ID are added. Downloads disable cookies, credential storage, and URL caching; files are size/hash checked before installation. About links open the browser only when clicked.
 
 **Update checks** happen when you choose Check for Updates, or once a week if you turn that on in setup or Settings → About. Automatic checks are off unless you choose them. A check is one HTTPS GET to `https://api.github.com/repos/madeordinary/within/releases`:
 - Redirects outside that path are refused.
 - It uses an ephemeral session with no cookies, cache or stored credentials.
 - GitHub receives your IP address and the system's default user agent. No dictation, notes, meetings, history, settings, identifiers or usage data are sent.
-- Within stores only whether weekly checks are on and when it last checked.
-- Found updates are shown in Settings → About with a Download button that has your browser download the release's DMG from github.com (or opens the release page if it has no single DMG). Nothing is downloaded or installed automatically; you replace the app yourself, and your settings, history, notes and saved meetings stay.
+- Within stores your weekly check choice and the time of the last check.
+
+**Install Update…** in Settings → About starts Sparkle. It fetches the chosen release’s signed `appcast.xml` from GitHub and, on approval, downloads its disk image from GitHub’s release-asset servers. These requests expose your IP address and the updater’s user agent. Update system profiling is disabled. The installer verifies the signature before extracting the download and relaunches Within after you approve. Sparkle uses local preferences and temporary update files. Dictation, notes, history and meeting data stay on this Mac. Releases without a signed feed can be downloaded from their release page.
 
 App-managed storage consists of:
 

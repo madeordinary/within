@@ -8,7 +8,15 @@
 <key>CFBundleIconFile</key><string>Within</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>0.1.0</string>
-<key>CFBundleVersion</key><string>19</string>
+<key>CFBundleVersion</key><string>20</string>
+<key>SUFeedURL</key><string>https://github.com/madeordinary/within/releases/latest/download/appcast.xml</string>
+<key>SUPublicEDKey</key><string>jqwZdZ+JliZEhs4wZdBjz4zd3D49BC9xIKwlWmKp+0E=</string>
+<key>SURequireSignedFeed</key><true/>
+<key>SUVerifyUpdateBeforeExtraction</key><true/>
+<key>SUEnableAutomaticChecks</key><false/>
+<key>SUAllowsAutomaticUpdates</key><false/>
+<key>SUEnableSystemProfiling</key><false/>
+<key>SUShowReleaseNotes</key><false/>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSUIElement</key><false/>
 <key>NSHighResolutionCapable</key><true/>

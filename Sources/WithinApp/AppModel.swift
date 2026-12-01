@@ -155,6 +155,10 @@ final class AppModel: ObservableObject {
     @Published private(set) var automaticUpdateChecks: Bool?
     @Published private(set) var updateResult: UpdateCheckResult?
     @Published private(set) var checkingForUpdates = false
+    private var updateInstaller: UpdateInstaller?
+    var readyToInstallUpdate: Bool {
+        phase == .ready && !workerBusy && !modelBusy && !editingShortcut && !meetings.isOpen && !meetingNeedsSaveToQuit
+    }
 
     let manifest: ModelManifest
     let store: ModelStore
@@ -1605,6 +1609,16 @@ final class AppModel: ObservableObject {
 
     // MARK: Updates
 
+    func installUpdate() {
+        guard !previewMode, let feed = availableUpdate?.appcastURL, readyToInstallUpdate else { return }
+        if updateInstaller == nil {
+            let installer = UpdateInstaller()
+            installer.readyToRelaunch = { [weak self] in self?.readyToInstallUpdate == true }
+            updateInstaller = installer
+        }
+        updateInstaller?.present(feed: feed)
+    }
+
     func setAutomaticUpdateChecks(_ enabled: Bool) {
         automaticUpdateChecks = enabled
         guard !previewMode else { return }
@@ -1868,6 +1882,7 @@ final class AppModel: ObservableObject {
         persistHistory()
     }
     private func notify() {
+        updateInstaller?.resumeIfReady()
         // While a meeting is open, even paused, dictation isn't ready, so nothing says it is.
         if phase == .ready, !workerBusy, !modelBusy, message == readinessWaitMessage, !meetings.isOpen {
             message = canStartDictation ? "Ready when you are. Microphone off." : !modelVerified ? modelMessage : "Check your microphone and permissions in Settings."
@@ -2107,10 +2122,13 @@ final class AppModel: ObservableObject {
         if state == "dictionary-unreadable" || state == "dictation-dictionary-unreadable" { previewDictionary(.unreadable) }
         if state == "update-available" {
             automaticUpdateChecks = true
-            updateResult = .available(ReleaseInfo(tag: "v0.1.0-build12", title: "Within 0.1.0 (build 12)",
-                notes: "Check for updates from Within, and a weekly check you can turn on.", pageURL: URL(string: "https://github.com/madeordinary/within/releases")!,
-                downloadURL: URL(string: "https://github.com/madeordinary/within/releases/download/v0.1.0-build12/Within-0.1.0-build12.dmg"),
-                build: 12, prerelease: true))
+            let tag = "v0.1.0-build21"
+            let base = URL(string: "https://github.com/madeordinary/within/releases")!
+            let assets = base.appendingPathComponent("download/").appendingPathComponent(tag)
+            updateResult = .available(ReleaseInfo(tag: tag, title: "Within 0.1.0 (build 21)",
+                notes: "An update is ready to install.", pageURL: base.appendingPathComponent("tag/").appendingPathComponent(tag),
+                downloadURL: assets.appendingPathComponent("Within.dmg"), appcastURL: assets.appendingPathComponent("appcast.xml"),
+                build: 21, prerelease: false))
         }
         notes = []; selectedNoteID = nil; recordingNoteID = nil; liveConfirmed = ""; liveVolatile = ""
         if state == "notes" || state == "note-recording" || state == "note-preparing" || state == "notes-meeting" {

@@ -1,5 +1,35 @@
 import Foundation
+import Sparkle
 import WithinCore
+
+/// Created on the first explicit installation request. Within owns the optional weekly check.
+@MainActor
+final class UpdateInstaller: NSObject, SPUUpdaterDelegate {
+    var readyToRelaunch: () -> Bool = { false }
+    private var deferredRelaunch: (() -> Void)?
+    private var feed: URL?
+    private lazy var controller = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: self, userDriverDelegate: nil)
+
+    func present(feed: URL) {
+        if !controller.updater.sessionInProgress { self.feed = feed }
+        controller.checkForUpdates(nil)
+    }
+
+    func feedURLString(for updater: SPUUpdater) -> String? { feed?.absoluteString }
+
+    func updater(_ updater: SPUUpdater, shouldPostponeRelaunchForUpdate item: SUAppcastItem,
+                 untilInvokingBlock installHandler: @escaping () -> Void) -> Bool {
+        guard !readyToRelaunch() else { return false }
+        deferredRelaunch = installHandler
+        return true
+    }
+
+    func resumeIfReady() {
+        guard let install = deferredRelaunch, readyToRelaunch() else { return }
+        deferredRelaunch = nil
+        install()
+    }
+}
 
 /// One HTTPS GET to GitHub's public release list, only when the user asks or has chosen weekly
 /// checks. Ephemeral session: no cookies, cache or credentials. The request carries no

@@ -41,6 +41,7 @@ verify_image() {
     mount="$scratch/mount"
     verify_signature "$mount/Within.app" "$app_id"
     test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$mount/Within.app/Contents/Info.plist")" = "$build"
+    test "$(/usr/libexec/PlistBuddy -c 'Print SUPublicEDKey' "$mount/Within.app/Contents/Info.plist")" = "$(/usr/libexec/PlistBuddy -c 'Print SUPublicEDKey' Info.plist)"
     test -s "$mount/.DS_Store" && test -s "$mount/.background/background.tiff" || fail "Incomplete DMG layout."
 }
 
@@ -48,14 +49,13 @@ if [ "$#" -gt 0 ]; then
     shift
     dmg="$out/Within.dmg"
     test -f "$dmg" || fail "Build the local candidate first."
-    if [ -f "$out/SHA256SUMS" ]; then
-        (cd "$out" && shasum -a 256 -c SHA256SUMS)
-        xcrun stapler validate "$dmg"
-        exit 0
-    fi
     verify_image "$dmg"
     hdiutil detach -quiet "$mount"
     mount=""
+    if [ -f "$out/SHA256SUMS" ]; then
+        python3 scripts/make-appcast.py
+        exit 0
+    fi
     if [ ! -f "$out/notary-submission.json" ]; then
         xcrun notarytool submit "$dmg" "$@" --output-format json > "$scratch/submission.json"
         /usr/bin/plutil -extract id raw -o /dev/null "$scratch/submission.json"
@@ -79,6 +79,7 @@ if [ "$#" -gt 0 ]; then
     (cd "$scratch" && shasum -a 256 Within.dmg > SHA256SUMS)
     mv "$scratch/Within.dmg" "$dmg"
     mv "$scratch/SHA256SUMS" "$out/SHA256SUMS"
+    python3 scripts/make-appcast.py
     echo "Notarized release candidate ready in $out."
     exit 0
 fi

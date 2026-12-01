@@ -760,12 +760,17 @@ func nativeChecks(to output: URL) throws {
     // Previews never reach the network or store update choices.
     let updatePreview = fixture("update-available")
     updatePreview.checkForUpdates()
+    updatePreview.installUpdate()
     updatePreview.setAutomaticUpdateChecks(false)
     // Mute is opt-in and a preview never changes it or touches the output device.
     let mutePreview = fixture("ready")
     let muteDefaultOff = !mutePreview.muteOutputWhileDictating
     mutePreview.muteOutputWhileDictating = true
-    let updatesPassed = muteDefaultOff && updatePreview.availableUpdate?.build == 12 && !updatePreview.checkingForUpdates
+    let installer = UpdateInstaller()
+    let updatesPassed = installer.responds(to: NSSelectorFromString("feedURLStringForUpdater:"))
+        && installer.responds(to: NSSelectorFromString("updater:shouldPostponeRelaunchForUpdate:untilInvokingBlock:"))
+        && muteDefaultOff && updatePreview.availableUpdate?.appcastURL != nil && updatePreview.readyToInstallUpdate
+        && !fixture("recording").readyToInstallUpdate && !fixture("recovery").readyToInstallUpdate && !updatePreview.checkingForUpdates
         && updatePreview.automaticUpdateChecks == false && fixture("ready").automaticUpdateChecks == nil
         && fixture("ready").updateSummary == "Not checked yet."
     // The Meetings space. With the developer default off: no row, .meetings refused, and nothing loaded, created or started.
