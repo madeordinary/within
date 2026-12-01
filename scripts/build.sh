@@ -56,7 +56,18 @@ for helper in "$components"/XPCServices/*.xpc "$components/Autoupdate" "$compone
     codesign --force --sign "${identity:--}" "${signing_options[@]}" --preserve-metadata=entitlements "$helper"
 done
 codesign --force --sign "${identity:--}" "${signing_options[@]}" "$framework"
-codesign --force --sign "${identity:--}" "${signing_options[@]}" --entitlements Entitlements.plist "$bundle"
+entitlements="Entitlements.plist"
+team="$(codesign -dv "$framework" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+if [ "${1:-}" != "--distribution" ] && { [ -z "$team" ] || [ "$team" = "not set" ]; }; then
+    # Ad-hoc and self-signed local builds have no Team ID, so the hardened runtime's
+    # library validation refuses to load the embedded Sparkle framework. Relax it only
+    # for those local builds; team-signed and distribution builds keep the reviewed
+    # entitlements unchanged.
+    entitlements="$within_root/.build/local-build-entitlements.plist"
+    cp Entitlements.plist "$entitlements"
+    /usr/libexec/PlistBuddy -c 'Add :com.apple.security.cs.disable-library-validation bool true' "$entitlements" >/dev/null
+fi
+codesign --force --sign "${identity:--}" "${signing_options[@]}" --entitlements "$entitlements" "$bundle"
 echo "Signed with ${identity:-an ad-hoc signature}." >&2
 codesign --verify --deep --strict "$bundle"
 printf '%s\n' "$bundle"

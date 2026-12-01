@@ -33,6 +33,17 @@ scratch="$(mktemp -d "$releases/.$tag.XXXXXX")"
 verify_signature() {
     codesign --verify --strict --verbose=2 -R="identifier \"$2\" and ($signer)" "$1"
 }
+# The app must carry exactly the reviewed entitlements; extraction failure is fatal.
+verify_entitlements() {
+    local extracted
+    extracted="$(mktemp "$scratch/entitlements.XXXXXX")"
+    codesign -d --entitlements - --xml "$1" > "$extracted" 2>/dev/null || fail "Couldn't read the app's entitlements."
+    python3 -I -c 'import plistlib, sys
+with open(sys.argv[1], "rb") as signed, open(sys.argv[2], "rb") as reviewed:
+    sys.exit(0 if plistlib.load(signed) == plistlib.load(reviewed) else 1)' "$extracted" Entitlements.plist \
+        || fail "The app's entitlements differ from Entitlements.plist."
+    rm -f "$extracted"
+}
 verify_image() {
     local image="$1"
     verify_signature "$image" "$image_id"
@@ -40,6 +51,7 @@ verify_image() {
     hdiutil attach -nobrowse -readonly -mountpoint "$scratch/mount" "$image" >/dev/null
     mount="$scratch/mount"
     verify_signature "$mount/Within.app" "$app_id"
+    verify_entitlements "$mount/Within.app"
     test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$mount/Within.app/Contents/Info.plist")" = "$build"
     test "$(/usr/libexec/PlistBuddy -c 'Print SUPublicEDKey' "$mount/Within.app/Contents/Info.plist")" = "$(/usr/libexec/PlistBuddy -c 'Print SUPublicEDKey' Info.plist)"
     test -s "$mount/.DS_Store" && test -s "$mount/.background/background.tiff" || fail "Incomplete DMG layout."
@@ -99,6 +111,7 @@ candidate="$scratch/candidate"
 mkdir "$stage" "$candidate"
 WITHIN_SIGNING_IDENTITY="$identity" ./scripts/build.sh --distribution "$stage/Within.app"
 verify_signature "$stage/Within.app" "$app_id"
+verify_entitlements "$stage/Within.app"
 binary="$stage/Within.app/Contents/MacOS/Within"
 "$binary" --native-checks "$candidate/native-checks.json"
 if LC_ALL=C grep -aFq '/Users/' "$binary"; then fail "The app binary contains a local home path."; fi
