@@ -14,6 +14,7 @@ if [ "$#" -eq 2 ] && [ "$1" = "--distribution" ]; then
         echo "Distribution builds require a new bundle path and an explicit signing identity." >&2
         exit 1
     fi
+    umask 022
     signing_options+=(--timestamp)
 elif [ "$#" -ne 0 ]; then
     echo "Usage: build.sh [--distribution <new app path>]" >&2
@@ -41,6 +42,10 @@ done
 mkdir -p "$bundle/Contents/Resources/ThirdPartyLicenses"
 cp Vendor/FluidAudio/LICENSE "$bundle/Contents/Resources/ThirdPartyLicenses/FluidAudio-APACHE-2.0.txt"
 cp Vendor/FluidAudio/ThirdPartyLicenses/* "$bundle/Contents/Resources/ThirdPartyLicenses/"
+if [ "${1:-}" = "--distribution" ]; then
+    # Files copied from a private checkout must be readable by other Mac accounts.
+    chmod -R a+rX,go-w "$bundle"
+fi
 codesign --force --sign "${identity:--}" "${signing_options[@]}" --entitlements Entitlements.plist "$bundle"
 echo "Signed with ${identity:-an ad-hoc signature}." >&2
 codesign --verify --strict "$bundle"
