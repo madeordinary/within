@@ -16,7 +16,7 @@ Pending words remain in memory for insertion or recovery. Practice text remains 
 
 ## Optional dictation history
 
-History is off until you choose it in setup, in the Dictation space, or in Settings → History. Retention can be 24 hours, 7 days, 30 days, or until you delete it; Off stops saving. Shortening retention or turning history off asks before deleting older entries. Upgrading never starts saving without that choice.
+History is off until you choose it in setup, in the Dictation space, or in Settings → History. Retention can be 24 hours, 7 days, 30 days, or until you delete it; Off stops saving. Shortening retention or turning history off asks before deleting older entries. Upgrading never starts saving without that choice. Before build 21, finishing setup without touching the choice saved 7 days; on an install with a 7-day choice that hasn't been confirmed since, the Dictation page asks once whether to keep it or turn it off (`historyChoiceConfirmed` records the answer).
 
 Only final text and its time are saved, after a confirmed insertion, a confirmed return-and-insert from recovery, or an explicit Copy from recovery. Practice, canceled, and discarded words are never saved. No audio, destination app, window title, or field content is stored. Entries are pruned on launch, when saving, and hourly.
 
@@ -121,7 +121,7 @@ App-managed storage consists of:
 - Optional dictation history in `~/Library/Application Support/Within/History/`, only after you choose to keep it.
 - Notes you create, in `~/Library/Application Support/Within/Notes/`.
 - Saved meetings in `~/Library/Application Support/Within/Meetings.noindex/`, created only when Within saves a meeting, which needs the hidden Meetings setting on.
-- Preferences for `com.madeordinary.Within`: setup and interaction choices, including microphone selection, history retention, the weekly update-check choice and the last check time, the hidden `showMeetingsSpace` developer setting, and the meeting retention, Time Machine and reminder choices (`meetingRetention`, `meetingBackups`, `meetingReminders`); no dictation content.
+- Preferences for `com.madeordinary.Within`: setup and interaction choices, including microphone selection, history retention and whether it was confirmed, the weekly update-check choice and the last check time, the hidden `showMeetingsSpace` developer setting, and the meeting retention, Time Machine and reminder choices (`meetingRetention`, `meetingBackups`, `meetingReminders`); no dictation content.
 
 Core ML may also create OS-managed compiled-model caches. Microphone permission is required for recording. System Audio Recording is used only by an app-audio tap: meeting notes that include Zoom's sound, and the developer tap commands (see [Meetings](#meetings-developer-preview-hidden)). Accessibility is optional for practice/Copy and required for insertion and global modifier-only shortcuts. Start at login is an explicit Settings choice. The preview is a single process with Hardened Runtime and an audio-input entitlement. Release downloads from build 18 on are signed with Developer ID and notarized, with exactly those entitlements. Local builds without a Developer team (ad hoc or self-signed) also relax library validation so the bundled Sparkle framework can load. App Sandbox compatibility remains a release gate.
 

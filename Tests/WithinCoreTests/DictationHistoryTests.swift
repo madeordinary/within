@@ -56,4 +56,12 @@ final class DictationHistoryTests: XCTestCase {
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         XCTAssertEqual(Set(object.keys), ["id", "date", "text"])
     }
+    func testOnlyAnUnconfirmedSevenDayHistoryIsAskedAgain() {
+        XCTAssertTrue(HistoryPolicy.needsReconfirmation(stored: .week, confirmed: false), "builds up to 20 could save this untouched")
+        XCTAssertFalse(HistoryPolicy.needsReconfirmation(stored: .week, confirmed: true))
+        XCTAssertFalse(HistoryPolicy.needsReconfirmation(stored: nil, confirmed: false), "unset is off and asks nothing")
+        for retention in [HistoryRetention.off, .day, .month, .forever] {
+            XCTAssertFalse(HistoryPolicy.needsReconfirmation(stored: retention, confirmed: false), "\(retention) was always an explicit choice")
+        }
+    }
 }

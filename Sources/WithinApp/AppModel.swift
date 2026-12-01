@@ -67,6 +67,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var liveConfirmed = ""
     @Published private(set) var liveVolatile = ""
     @Published private(set) var notesMessage = ""
+    /// A 7-day history saved by an earlier setup that may not have been a choice; asked once on the Dictation page.
+    @Published private(set) var historyNeedsReconfirmation = false
     /// Notes whose latest write failed. The words stay in memory until a save succeeds.
     @Published private(set) var unsavedNoteIDs: Set<UUID> = []
     static let noteSaveFailure = "This note couldn’t be saved on this Mac."
@@ -291,7 +293,10 @@ final class AppModel: ObservableObject {
         dictationShortcut = .restored(from: UserDefaults.standard.data(forKey: "dictationShortcut"), legacyAlternate: UserDefaults.standard.bool(forKey: "alternateShortcut"))
         microphoneUID = UserDefaults.standard.string(forKey: "microphoneUID") ?? ""
         setupComplete = UserDefaults.standard.bool(forKey: "setupComplete")
-        historyRetention = .restored(from: UserDefaults.standard.string(forKey: "historyRetention"))
+        let storedRetention = HistoryRetention.restored(from: UserDefaults.standard.string(forKey: "historyRetention"))
+        historyRetention = storedRetention
+        historyNeedsReconfirmation = HistoryPolicy.needsReconfirmation(stored: storedRetention,
+            confirmed: UserDefaults.standard.bool(forKey: "historyChoiceConfirmed"))
         automaticUpdateChecks = UserDefaults.standard.object(forKey: "automaticUpdateChecks") as? Bool
         showsPersonalDictionary = dictionaryFixture || UserDefaults.standard.bool(forKey: "showPersonalDictionary")
         showsMeetingsSpace = !dictionaryFixture && UserDefaults.standard.bool(forKey: "showMeetingsSpace")
@@ -1931,8 +1936,14 @@ final class AppModel: ObservableObject {
     func historyRemovalCount(for retention: HistoryRetention) -> Int {
         history.count - HistoryPolicy.prune(history, now: Date(), retention: retention).count
     }
+    /// Records that the current history choice was made or confirmed by the person; the one-time question goes away.
+    func confirmHistoryChoice() {
+        historyNeedsReconfirmation = false
+        if !previewMode { UserDefaults.standard.set(true, forKey: "historyChoiceConfirmed") }
+    }
     func chooseHistoryRetention(_ retention: HistoryRetention) {
         loadHistoryBeforeFirstChoice()
+        confirmHistoryChoice()
         historyRetention = retention
         if retention == .off { clearLastDictationChange() }
         if !previewMode { UserDefaults.standard.set(retention.rawValue, forKey: "historyRetention") }
@@ -2167,7 +2178,7 @@ final class AppModel: ObservableObject {
         guard previewMode else { return }
         modelBusy = false; workerBusy = false
         mode = .toggle; dictationShortcut = .controlShiftD; microphoneUID = "preview-input"
-        historyRetention = nil; history = []
+        historyRetention = nil; history = []; historyNeedsReconfirmation = false
         automaticUpdateChecks = nil; updateResult = nil
         showsPersonalDictionary = false; dictionaryHasSetAside = false; dictionaryMessage = ""; replaceDictionary(with: .missing)
         lastChangeExpiry?.cancel(); lastDictationChange = nil; lastChangeCopyFailed = false; lastChangeExpiredWhileFocused = false; practiceChange = nil
@@ -2246,9 +2257,10 @@ final class AppModel: ObservableObject {
                 liveVolatile = "and ask Sam if the"
             }
         }
-        if state == "history" || state == "history-empty" { historyRetention = .week }
+        if state == "history" || state == "history-empty" || state == "history-confirm" { historyRetention = .week }
+        if state == "history-confirm" { historyNeedsReconfirmation = true }
         if state == "history-off" { historyRetention = .off }
-        if state == "history" {
+        if state == "history" || state == "history-confirm" {
             // Synthetic sample text only; previews never read the history file.
             let now = Date()
             let samples: [(String, TimeInterval)] = [

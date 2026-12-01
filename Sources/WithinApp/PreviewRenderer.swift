@@ -28,7 +28,7 @@ func renderPreviews(to directory: URL) throws {
         if practice { _ = navigation.navigate(to: .home, practice: true, model: model, blocked: false, confirmPracticeExit: { false }) }
         return AppWindowView(model: model, navigation: navigation, togglePractice: { _ in })
     }
-    for state in ["setup", "ready", "model-error", "missing-input", "permission", "recovery", "recording", "practice", "practice-empty", "practice-empty-toggle", "history", "history-empty", "history-off", "notes", "notes-not-saved", "note-recording", "notes-empty", "update-available",
+    for state in ["setup", "ready", "model-error", "missing-input", "permission", "recovery", "recording", "practice", "practice-empty", "practice-empty-toggle", "history", "history-confirm", "history-empty", "history-off", "notes", "notes-not-saved", "note-recording", "notes-empty", "update-available",
                   "recovery-dictionary", "inserted-dictionary", "practice-dictionary",
                   "dictionary", "dictionary-empty", "dictionary-unreadable", "dictionary-recording", "dictation-dictionary-unreadable",
                   "home-meeting-recording", "home-meeting-paused", "home-meeting-refused", "home-meeting-finishing", "notes-meeting",

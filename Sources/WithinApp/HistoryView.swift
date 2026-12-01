@@ -40,6 +40,42 @@ struct HistoryOptInCard: View {
     }
 }
 
+/// Asked once of installs whose 7-day history may come from an untouched earlier setup. Keeping and turning off
+/// get equal weight; turning off asks before deleting saved dictations, as Settings does.
+struct HistoryReconfirmCard: View {
+    @ObservedObject var model: AppModel
+    var openSettings: () -> Void = {}
+    @State private var confirmingOff = false
+    @State private var shownRemoval = 0
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Keep your dictation history?", systemImage: "clock.arrow.circlepath")
+                .font(.system(size: 14, weight: .semibold))
+            Text("Within keeps the dictations you insert or copy for 7 days, only on this Mac. Earlier versions turned this on during setup unless you changed it, so Within is asking once.")
+                .font(.system(size: 12)).foregroundStyle(Palette.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 10) {
+                Button("Keep 7 days") { model.confirmHistoryChoice(); model.announce("History kept for 7 days") }.quietAction()
+                Button("Turn off…") { requestOff() }.quietAction()
+                Spacer(minLength: 8)
+                Button("Other periods…", action: openSettings).buttonStyle(.link).foregroundStyle(Palette.accent)
+            }
+        }.withinSurface(padding: 18)
+            .confirmationDialog(shownRemoval == 1 ? "Turn off history and delete 1 saved dictation?" : "Turn off history and delete \(shownRemoval) saved dictations?",
+                                isPresented: $confirmingOff) {
+                Button("Delete and turn off", role: .destructive) {
+                    // A dictation saved while deciding: ask again with the new count.
+                    if model.historyRemovalCount(for: .off) > shownRemoval { DispatchQueue.main.async { requestOff() } }
+                    else { model.chooseHistoryRetention(.off); model.announce("History turned off") }
+                }
+                Button("Keep them", role: .cancel) {}
+            } message: { Text("Removed dictations cannot be recovered.") }
+    }
+    private func requestOff() {
+        let removal = model.historyRemovalCount(for: .off)
+        if removal > 0 { shownRemoval = removal; confirmingOff = true } else { model.chooseHistoryRetention(.off); model.announce("History turned off") }
+    }
+}
+
 struct HistorySection: View {
     @ObservedObject var model: AppModel
     var openSettings: () -> Void = {}
@@ -64,6 +100,9 @@ struct HistorySection: View {
             }
             if !model.historyMessage.isEmpty {
                 Text(model.historyMessage).font(.system(size: 11)).foregroundStyle(Palette.secondary)
+            }
+            if model.historyNeedsReconfirmation && keeping {
+                HistoryReconfirmCard(model: model, openSettings: openSettings)
             }
             if model.historyRetention == nil {
                 HistoryOptInCard(model: model)

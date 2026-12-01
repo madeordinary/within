@@ -37,6 +37,11 @@ public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
 }
 
 public enum HistoryPolicy {
+    /// Builds up to 20 saved 7 days when setup was finished without touching the choice, indistinguishable
+    /// from picking it. Those installs are asked once; any explicit choice since build 21 is recorded as confirmed.
+    public static func needsReconfirmation(stored: HistoryRetention?, confirmed: Bool) -> Bool {
+        stored == .week && !confirmed
+    }
     /// Newest first, limited to the chosen retention window.
     public static func prune(_ entries: [HistoryEntry], now: Date, retention: HistoryRetention) -> [HistoryEntry] {
         let sorted = entries.sorted { $0.date > $1.date }
