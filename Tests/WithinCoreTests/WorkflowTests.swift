@@ -144,7 +144,7 @@ final class WorkflowTests: XCTestCase {
             microphoneSelection: "system_default", modelInstalled: true, modelRevision: "test",
             lastModelCheck: "passed", lastErrorCode: "none", lastRecordingStop: observation)
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(report.preview().utf8)) as? [String: Any])
-        XCTAssertEqual(json["schema"] as? Int, 5)
+        XCTAssertEqual(json["schema"] as? Int, 6)
         XCTAssertEqual(json["telemetry"] as? Bool, false)
         XCTAssertEqual(Set(json.keys), Self.reportKeys.union(["lastRecordingStop"]))
         let stop = try XCTUnwrap(json["lastRecordingStop"] as? [String: Any])
@@ -177,6 +177,90 @@ final class WorkflowTests: XCTestCase {
         tracker.finish() // Canceled preparation must not acquire later milestones.
         tracker.mark(.firstAudioObserved, at: start.advanced(by: .seconds(2)))
         XCTAssertEqual(tracker.latest?.milliseconds, ["modelReady": 275])
+    }
+    func testDecoderReadinessAfterFirstAudioIsKeptAndClosesTheStartup() {
+        var tracker = RecordingStartupTracker()
+        let start = ContinuousClock.now
+        tracker.begin(trigger: .holdShortcut, practice: false, at: start)
+        tracker.mark(.audioEngineStarted, at: start.advanced(by: .milliseconds(60)))
+        tracker.mark(.firstAudioObserved, at: start.advanced(by: .milliseconds(90)))
+        tracker.mark(.recordingPublished, at: start.advanced(by: .milliseconds(95))) // audio-path stages are frozen
+        tracker.mark(.speechReady, at: start.advanced(by: .milliseconds(110)))
+        tracker.mark(.targetRechecked, at: start.advanced(by: .milliseconds(120)))
+        XCTAssertEqual(tracker.latest?.milliseconds, ["audioEngineStarted": 60, "firstAudioObserved": 90, "speechReady": 110])
+    }
+    func testDecoderMayStillReportReadinessAfterTheRecordingStops() {
+        var tracker = RecordingStartupTracker()
+        let start = ContinuousClock.now
+        tracker.begin(trigger: .holdShortcut, practice: false, at: start)
+        tracker.mark(.audioEngineStarted, at: start.advanced(by: .milliseconds(40)))
+        tracker.recordingStopped()
+        tracker.mark(.firstAudioObserved, at: start.advanced(by: .milliseconds(60))) // frozen after the stop
+        tracker.mark(.speechReady, at: start.advanced(by: .milliseconds(70)))
+        tracker.mark(.speechReady, at: start.advanced(by: .milliseconds(90)))
+        XCTAssertEqual(tracker.latest?.milliseconds, ["audioEngineStarted": 40, "speechReady": 70])
+        var delivery = RecordingDeliveryTracker()
+        XCTAssertFalse(delivery.isRunning)
+        delivery.begin(cause: .systemBoundary)
+        XCTAssertTrue(delivery.isRunning)
+    }
+    func testDeliveryTimingsStartAtTheFirstStopAndCloseOnceWithAnOutcome() throws {
+        var tracker = RecordingDeliveryTracker()
+        let stop = ContinuousClock.now
+        tracker.mark(.captureStopped, at: stop)
+        XCTAssertNil(tracker.latest, "nothing is recorded before a stop")
+        tracker.begin(cause: .hotKeyRelease, at: stop)
+        tracker.begin(cause: .streamEnded, at: stop.advanced(by: .milliseconds(5))) // a later stop keeps the first cause and clock
+        tracker.mark(.captureStopped, at: stop.advanced(by: .milliseconds(4)))
+        tracker.mark(.speechFinished, at: stop.advanced(by: .milliseconds(240)))
+        tracker.mark(.speechFinished, at: stop.advanced(by: .milliseconds(900)))
+        tracker.mark(.targetRechecked, at: stop.advanced(by: .milliseconds(-1)))
+        tracker.mark(.delivered, at: stop.advanced(by: .milliseconds(262)))
+        let record = try XCTUnwrap(tracker.finish(outcome: .inserted, audioSeconds: 6.66))
+        XCTAssertEqual(record.stopCause, .hotKeyRelease)
+        XCTAssertEqual(record.outcome, .inserted)
+        XCTAssertEqual(record.audioSeconds, 7)
+        XCTAssertEqual(record.milliseconds, ["captureStopped": 4, "speechFinished": 240, "delivered": 262])
+        XCTAssertNil(tracker.finish(outcome: .failed, audioSeconds: 1), "a record closes once")
+        XCTAssertNil(tracker.latest)
+        tracker.begin(cause: .cancelButton)
+        XCTAssertNil(try XCTUnwrap(tracker.finish(outcome: .canceled, audioSeconds: .nan)).audioSeconds)
+    }
+    func testTimingHistoryKeepsOnlyTheLatestThirtyDictations() {
+        var history = RecordingTimingHistory()
+        var tracker = RecordingDeliveryTracker()
+        for index in 0..<35 {
+            tracker.begin(cause: .togglePress)
+            history.append(RecordingTimingRecord(startup: nil, delivery: tracker.finish(outcome: .practice, audioSeconds: Double(index))))
+        }
+        XCTAssertEqual(history.records.count, RecordingTimingHistory.capacity)
+        XCTAssertEqual(history.records.first?.delivery?.audioSeconds, 5)
+        XCTAssertEqual(history.records.last?.delivery?.audioSeconds, 34)
+    }
+    func testRecentTimingsExportOnlyClosedValuesAndUpdateChoiceIsReal() throws {
+        var startup = RecordingStartupTracker()
+        let start = ContinuousClock.now
+        startup.begin(trigger: .tapShortcut, practice: false, at: start)
+        startup.mark(.firstAudioObserved, at: start.advanced(by: .milliseconds(80)))
+        var delivery = RecordingDeliveryTracker()
+        delivery.begin(cause: .togglePress, at: start)
+        delivery.mark(.delivered, at: start.advanced(by: .milliseconds(300)))
+        let record = RecordingTimingRecord(startup: startup.latest, delivery: delivery.finish(outcome: .recovery, audioSeconds: 12.4))
+        let report = DiagnosticsReport(appVersion: "test", macOSVersion: "test", architecture: "arm64",
+            microphonePermission: "allowed", accessibilityPermission: true, shortcutRegistered: true,
+            microphoneSelection: "system_default", modelInstalled: true, modelRevision: "test",
+            lastModelCheck: "passed", lastErrorCode: "none", recentRecordingTimings: [record], automaticUpdateChecks: true)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(report.preview().utf8)) as? [String: Any])
+        XCTAssertEqual(Set(json.keys), Self.reportKeys.union(["recentRecordingTimings"]))
+        XCTAssertEqual(json["automaticUpdateChecks"] as? Bool, true)
+        let recent = try XCTUnwrap(json["recentRecordingTimings"] as? [[String: Any]])
+        XCTAssertEqual(recent.count, 1)
+        XCTAssertEqual(Set(recent[0].keys), ["startup", "delivery"])
+        let stop = try XCTUnwrap(recent[0]["delivery"] as? [String: Any])
+        XCTAssertEqual(Set(stop.keys), ["stopCause", "outcome", "audioSeconds", "milliseconds"])
+        XCTAssertEqual(stop["outcome"] as? String, "recovery")
+        XCTAssertEqual(stop["audioSeconds"] as? Int, 12)
+        XCTAssertEqual(stop["milliseconds"] as? [String: Int], ["delivered": 300])
     }
     func testShortcutRecognitionTimingIsSeparateFromAcceptedStart() {
         var tracker = RecordingStartupTracker()
@@ -224,7 +308,7 @@ final class WorkflowTests: XCTestCase {
     }
     func testReportWithoutAMeetingHasNoMeetingField() throws {
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(report(lastMeeting: nil).preview().utf8)) as? [String: Any])
-        XCTAssertEqual(json["schema"] as? Int, 5)
+        XCTAssertEqual(json["schema"] as? Int, 6)
         XCTAssertEqual(Set(json.keys), Self.reportKeys)
     }
     func testMeetingDiagnosticExportsOnlyClosedValues() throws {
