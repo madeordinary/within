@@ -29,7 +29,7 @@ Within needs a Mac with Apple silicon (M1 or later) and macOS 14 or later.
 
 ### Opening Within the first time
 
-For build 18, drag Within into Applications and open it there. Choose **Open** if macOS asks you to confirm the downloaded app. Within requests Microphone when needed for recording and Accessibility for insertion into another app.
+For build 18 or later, open Within from Applications. Choose **Open** if macOS asks you to confirm the downloaded app. Within requests Microphone when needed for recording and Accessibility for insertion into another app.
 
 **Build 17 and earlier.** macOS can block the first open of these older builds. To open one you intentionally downloaded:
 
