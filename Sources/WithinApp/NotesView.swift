@@ -128,14 +128,27 @@ struct NoteEditor: View {
                         .help(meeting ? AppModel.meetingNoteRefusal : "")
                     Text(model.selectedInputName).font(.system(size: 12)).foregroundStyle(Palette.secondary).lineLimit(1)
                     Spacer()
-                    Label("Saved on this Mac", systemImage: "lock.shield").font(.system(size: 11)).foregroundStyle(Palette.secondary)
+                    if !model.unsavedNoteIDs.contains(note.id) {
+                        Label("Saved on this Mac", systemImage: "lock.shield").font(.system(size: 11)).foregroundStyle(Palette.secondary)
+                            .lineLimit(1).fixedSize()
+                    }
                 }
                 // A disabled Record says why.
                 if model.activeCapture == .meeting && model.notesMessage != AppModel.meetingNoteRefusal {
                     Text(AppModel.meetingNoteRefusal).font(.system(size: 11)).foregroundStyle(Palette.secondary)
                 }
             }
-            if !model.notesMessage.isEmpty {
+            // Save state is per note, recording or not; a failed write gets its own row so narrow windows keep the retry.
+            if model.unsavedNoteIDs.contains(note.id) {
+                HStack(spacing: 8) {
+                    Label("This note isn’t saved on this Mac yet.", systemImage: "exclamationmark.triangle")
+                        .font(.system(size: 11)).foregroundStyle(Palette.warning)
+                    Spacer(minLength: 4)
+                    Button("Try again") { model.retrySavingNote(note.id) }.quietAction()
+                }
+            }
+            // The save-failure text belongs to one note and is shown by the row above, never under another note.
+            if !model.notesMessage.isEmpty, model.notesMessage != AppModel.noteSaveFailure {
                 Text(model.notesMessage).font(.system(size: 11)).foregroundStyle(Palette.warning)
             }
         }.padding(14).background(Palette.canvas.opacity(0.75), in: RoundedRectangle(cornerRadius: 14, style: .continuous))

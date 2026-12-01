@@ -35,6 +35,9 @@ final class AppModel: ObservableObject {
     private let readinessWaitMessage = "Local speech is busy. Try again when it’s ready."
     private var stopDiagnostics = RecordingStopTracker()
     private var startupDiagnostics = RecordingStartupTracker()
+    private var deliveryDiagnostics = RecordingDeliveryTracker()
+    /// Content-free timings for the last 30 dictations, kept only in memory for this run.
+    private var recordingTimings = RecordingTimingHistory()
     /// Any edit that didn't come from a dictation ends Use original transcription, even one that retypes the same words.
     @Published var practiceText = "" { didSet { if practiceText != oldValue, !appendingPractice { practiceChange?.restorable = false } } }
     @Published private(set) var practiceChange: PracticeChange?
@@ -64,6 +67,10 @@ final class AppModel: ObservableObject {
     @Published private(set) var liveConfirmed = ""
     @Published private(set) var liveVolatile = ""
     @Published private(set) var notesMessage = ""
+    /// Notes whose latest write failed. The words stay in memory until a save succeeds.
+    @Published private(set) var unsavedNoteIDs: Set<UUID> = []
+    static let noteSaveFailure = "This note couldn’t be saved on this Mac."
+    var recordingNoteUnsaved: Bool { recordingNoteID.map(unsavedNoteIDs.contains) ?? false }
     /// Personal dictionary, behind the hidden developer default `showPersonalDictionary`. Off: no file is read and nothing changes words.
     @Published private(set) var showsPersonalDictionary: Bool
     @Published private(set) var dictionary = PersonalDictionary()
@@ -158,6 +165,7 @@ final class AppModel: ObservableObject {
     private var updateInstaller: UpdateInstaller?
     var readyToInstallUpdate: Bool {
         phase == .ready && !workerBusy && !modelBusy && !editingShortcut && !meetings.isOpen && !meetingNeedsSaveToQuit
+            && unsavedNoteIDs.isEmpty && noteSaveTasks.isEmpty
     }
 
     let manifest: ModelManifest
@@ -560,16 +568,18 @@ final class AppModel: ObservableObject {
                 startupDiagnostics.finish()
                 announce(message); notify(); showMain?(); return
             case .failure(.blocked(.secureField)):
+                startupDiagnostics.finish()
                 message = "Dictation is unavailable in protected fields."; announce(message); return
             case .failure(.blocked(let reason)):
                 initialBlock = reason
             }
         }
         startupDiagnostics.mark(.targetCaptured)
-        guard let id = session.begin() else { return }
+        guard let id = session.begin() else { startupDiagnostics.finish(); return }
         meetingWatcher.captureStarted()
         isPracticeSession = practice
         stopDiagnostics.begin()
+        deliveryDiagnostics.reset()
         capture.resetDiagnostics()
         trial.discard(); workerBusy = true; message = "Preparing local speech…"; elapsed = 0; level = 0
         notify()
@@ -579,6 +589,9 @@ final class AppModel: ObservableObject {
         let matcher = dictionaryMatcher
         worker = Task { [weak self] in
             guard let self else { return }
+            var outcome = RecordingDeliveryOutcome.failed
+            var capturedSeconds: Double?
+            var activeRing: AudioRing?, activeRate = 0.0
             do {
                 let directory = await store.directory
                 try await speech.prepare(directory: directory, manifest: manifest)
@@ -591,6 +604,7 @@ final class AppModel: ObservableObject {
                 startupDiagnostics.mark(.targetRechecked)
                 let ring = try capture.start(deviceUID: microphoneUID) { self.startupDiagnostics.mark($0) }
                 let rate = capture.sampleRate
+                activeRing = ring; activeRate = rate
                 guard session.recording(id) else { capture.stop(); throw CancellationError() }
                 if !practice { muteOutputIfNeeded() }
                 message = "Starting microphone…"; notify()
@@ -603,9 +617,16 @@ final class AppModel: ObservableObject {
                 guard session.isCurrent(id) else { throw CancellationError() }
                 startupDiagnostics.mark(.speechReady)
                 let text = try await speech.consume(ring, sampleRate: rate)
+                capturedSeconds = Double(ring.samplesCaptured) / rate
                 try Task.checkCancellation()
                 guard session.isCurrent(id) else { throw CancellationError() }
+                // A stop the stream itself caused (limit, overflow, end) that the pulse didn't see first starts the
+                // record only now: it has no speechFinished, and its delivered time excludes draining and transcription.
+                if deliveryDiagnostics.isRunning { deliveryDiagnostics.mark(.speechFinished) }
+                else { deliveryDiagnostics.begin(cause: ring.status == 2 ? .bufferOverflow : ring.status == 3 ? .durationLimit : .streamEnded) }
                 capture.stop(); pulse?.cancel(); pulse = nil
+                restoreOutputIfNeeded()
+                deliveryDiagnostics.mark(.captureStopped)
                 if phase == .recording {
                     recordStop(ring.status == 2 ? .bufferOverflow : ring.status == 3 ? .durationLimit : .streamEnded)
                 }
@@ -613,26 +634,36 @@ final class AppModel: ObservableObject {
                 if phase == .recording { _ = session.stopped(id) }
                 let result = matcher.apply(to: text)
                 if text.isEmpty {
+                    outcome = .noSpeech
                     session.finish(id)
                     message = forcedRecovery == nil ? "No speech detected. Try again when you’re ready." : "Recording stopped before any words were captured. Check the microphone and try again."
                     releaseTarget(); announce(message)
                 }
                 else if practice {
+                    outcome = .practice
                     completeSetup()
                     appendPractice(result)
+                    deliveryDiagnostics.mark(.delivered)
                     session.finish(id); message = "Your words arrived. Try the shortcut in another app."; releaseTarget()
                     announce(result.changed ? "Practice dictation finished. Your dictionary made \(Self.count(result.changes.count, "change"))." : "Practice dictation finished")
-                } else { await deliver(result, id: id) }
+                } else { outcome = await deliver(result, id: id) }
             } catch {
+                if session.isCurrent(id) { deliveryDiagnostics.begin(cause: .pipelineError) }
+                if case SpeechFailure.partial = error { deliveryDiagnostics.mark(.speechFinished) }
+                if let activeRing, activeRate > 0 { capturedSeconds = Double(activeRing.samplesCaptured) / activeRate }
                 capture.stop(reusingStoppedEngine: false); pulse?.cancel(); pulse = nil; shortcut.stopEscapeMonitor()
+                // Only a capture that started can report stopping.
+                if activeRing != nil { deliveryDiagnostics.mark(.captureStopped) }
                 restoreOutputIfNeeded()
                 if session.isCurrent(id) { recordStop(.pipelineError) }
                 await speech.cancel()
+                // Resolved after the awaited cleanup, so a cancel that arrived meanwhile is counted as one.
+                outcome = error is CancellationError || Task.isCancelled || !session.isCurrent(id) ? .canceled : .failed
                 // Model integrity is independent of whether the user canceled this session.
                 if error is IntegrityError { invalidateModelVerification() }
                 if session.isCurrent(id), case SpeechFailure.partial(let text) = error {
                     forcedRecovery = "Transcription stopped early. These are the words recovered before the error; part of your dictation may be missing."
-                    await deliver(matcher.apply(to: text), id: id)
+                    outcome = await deliver(matcher.apply(to: text), id: id)
                 } else if session.isCurrent(id) {
                     session.finish(id); releaseTarget()
                     lastErrorCode = error is IntegrityError ? "model_integrity" : "capture_or_inference"
@@ -646,10 +677,16 @@ final class AppModel: ObservableObject {
                     announce(message)
                 }
             }
+            recordTiming(outcome, audioSeconds: capturedSeconds)
             if unloadAfterSession { await speech.unload(); capture.preventReuse(); unloadAfterSession = false }
             shortcut.stopEscapeMonitor()
             workerBusy = false; worker = nil; notify()
         }
+    }
+    /// Closes this dictation's timing record; content-free and memory-only.
+    private func recordTiming(_ outcome: RecordingDeliveryOutcome, audioSeconds: Double?) {
+        let delivery = deliveryDiagnostics.finish(outcome: outcome, audioSeconds: audioSeconds ?? elapsed)
+        recordingTimings.append(RecordingTimingRecord(startup: startupDiagnostics.latest, delivery: delivery))
     }
 
     func suspendEscapeShortcut() { if !previewMode { shortcut.stopEscapeMonitor() } }
@@ -713,7 +750,9 @@ final class AppModel: ObservableObject {
             cancel(reason: isRecordingNote ? "Note recording canceled before it started." : "Canceled. Microphone off.", cause: cause); return
         }
         guard phase == .recording else { return }
+        if !isRecordingNote { deliveryDiagnostics.begin(cause: cause) }
         capture.stop(); pulse?.cancel(); pulse = nil
+        if !isRecordingNote { deliveryDiagnostics.mark(.captureStopped) }
         restoreOutputIfNeeded()
         if !isRecordingNote { recordStop(cause, hardwareChord: hardwareChord) }
         _ = session.stopped(id); playCue(start: false); level = 0; message = "Finishing on this Mac…"; notify(); announce("Recording stopped. Transcribing")
@@ -726,42 +765,48 @@ final class AppModel: ObservableObject {
         cancel(reason: "Canceled. Microphone off.", cause: cause)
     }
     private func cancel(reason: String, cause: RecordingStopCause) {
+        let hadCapture = phase == .recording && !isRecordingNote
+        if !isRecordingNote { deliveryDiagnostics.begin(cause: cause) }
         capture.stop(reusingStoppedEngine: false); pulse?.cancel(); pulse = nil; shortcut.stopEscapeMonitor()
+        if hadCapture { deliveryDiagnostics.mark(.captureStopped) }
         restoreOutputIfNeeded()
-        recordStop(cause)
+        if !isRecordingNote { recordStop(cause) }
         worker?.cancel(); session.cancel(); trial.discard(); releaseTarget()
         recoveryReason = nil; recoveryDetail = ""; level = 0; message = reason
         dismissRecovery?(); notify(); announce(message)
     }
     private func recordStop(_ cause: RecordingStopCause, hardwareChord: ShortcutChordState? = nil) {
         guard isActive || phase == .transcribing, stopDiagnostics.lastStop == nil else { return }
-        startupDiagnostics.finish()
+        startupDiagnostics.recordingStopped()
         stopDiagnostics.record(RecordingStopDiagnostic(cause: cause, phase: phase,
             hardwareChord: hardwareChord ?? shortcut.chordState(dictationShortcut),
             sessionChord: shortcut.chordState(dictationShortcut, source: .combinedSessionState),
             eventListeningAllowed: CGPreflightListenEventAccess(),
             audioConfiguration: capture.lastConfigurationChange))
     }
-    private func deliver(_ result: DictionaryResult, id: UUID) async {
+    @discardableResult private func deliver(_ result: DictionaryResult, id: UUID) async -> RecordingDeliveryOutcome {
         let text = result.text
-        guard session.isCurrent(id), trial.begin(text: text) else { return }
+        guard session.isCurrent(id), trial.begin(text: text) else { return .canceled }
         if forcedRecovery != nil { trial.recover(.targetUnavailable) }
         else if let initialBlock { trial.recover(initialBlock) }
-        else if pasteChosenForSession, let target, trial.authorize(target.evidence(forCompatibilityPaste: true)) {
+        else if pasteChosenForSession, let target, trial.authorize(rechecked(target.evidence(forCompatibilityPaste: true))) {
             let detail = await CompatibilityPaste.perform(text: text, target: target) { self.session.isCurrent(id) }
-            guard session.isCurrent(id), !Task.isCancelled else { return }
+            guard session.isCurrent(id), !Task.isCancelled else { return .canceled }
             trial.completeWrite(confirmed: false)
             forcedRecovery = detail
         }
-        else if let target, trial.authorize(target.evidence()) {
+        else if let target, trial.authorize(rechecked(target.evidence())) {
             trial.completeWrite(confirmed: target.replaceSelection(with: text))
         } else if target == nil { trial.recover(.targetUnavailable) }
+        // Stamped before history or recovery presentation, so it measures the write or the decision not to write.
+        deliveryDiagnostics.mark(.delivered)
         if trial.phase == .inserted {
             session.finish(id); releaseTarget()
             message = Self.insertedMessage(changes: result.changes.count)
             announce(result.changed ? "Dictation inserted. Your dictionary made \(Self.count(result.changes.count, "change"))." : "Dictation inserted")
             recordHistory(text, original: nil, practice: isPracticeSession)
             if result.changed { keepLastDictationChange(original: result.original, changes: result.changes, sessionID: id) }
+            return .inserted
         } else {
             suspendEscapeShortcut()
             _ = session.recover(result, id: id)
@@ -770,7 +815,12 @@ final class AppModel: ObservableObject {
             lastErrorCode = recoveryReason?.rawValue ?? "insertion_unconfirmed"
             recoveryDetail = forcedRecovery ?? recoveryReason?.explanation ?? "Your words are ready for review."
             message = "Your words are here."; notify(); showRecovery?(); announce("Your dictation is ready for review")
+            return .recovery
         }
+    }
+    /// Stamps the destination recheck when its result arrives, whether or not it allows the write.
+    private func rechecked<Evidence>(_ evidence: Evidence) -> Evidence {
+        deliveryDiagnostics.mark(.targetRechecked); return evidence
     }
     func returnToOriginal() {
         guard canReturn, let target, let id = session.id else { return }
@@ -1676,10 +1726,10 @@ final class AppModel: ObservableObject {
         }
     }
     /// While recording, an edit save keeps the confirmed live words so it never undoes a checkpoint.
-    private func persistEdited(_ note: Note) {
+    @discardableResult private func persistEdited(_ note: Note) -> Bool {
         var copy = note
         if recordingNoteID == note.id, !liveConfirmed.isEmpty { copy.body = NoteText.appending(liveConfirmed, to: note.body) }
-        persistNote(copy)
+        return persistNote(copy)
     }
     func flushNoteEdits() {
         for (id, task) in noteSaveTasks {
@@ -1690,12 +1740,14 @@ final class AppModel: ObservableObject {
     }
     func deleteNote(_ id: UUID) {
         guard recordingNoteID != id else { notesMessage = "Stop recording before deleting this note."; return }
-        noteSaveTasks[id]?.cancel(); noteSaveTasks[id] = nil
-        notes.removeAll { $0.id == id }
-        if selectedNoteID == id { selectedNoteID = notes.first?.id }
+        // Remove the file first: a failed delete keeps the note, and its save state, on screen.
         if !previewMode {
-            do { try notesStore?.delete(id) } catch { notesMessage = "This note couldn’t be deleted from disk." }
+            do { try notesStore?.delete(id) } catch { notesMessage = "This note couldn’t be deleted from disk."; announce(notesMessage); return }
         }
+        noteSaveTasks[id]?.cancel(); noteSaveTasks[id] = nil
+        notes.removeAll { $0.id == id }; unsavedNoteIDs.remove(id)
+        if selectedNoteID == id { selectedNoteID = notes.first?.id }
+        if unsavedNoteIDs.isEmpty { updateInstaller?.resumeIfReady() }
         announce("Note deleted")
     }
     private func refuseDictationDuringNote() {
@@ -1720,10 +1772,27 @@ final class AppModel: ObservableObject {
         notes = loaded.documents
         if loaded.unreadable > 0 { notesMessage = "\(loaded.unreadable) saved note(s) couldn’t be read and were left untouched." }
     }
-    private func persistNote(_ note: Note) {
-        guard !previewMode, let notesStore else { return }
-        do { try notesStore.save(note); notesMessage = "" }
-        catch { notesMessage = "This note couldn’t be saved on this Mac." }
+    @discardableResult private func persistNote(_ note: Note) -> Bool {
+        guard !previewMode, let notesStore else { return true }
+        do {
+            try notesStore.save(note); notesMessage = ""; unsavedNoteIDs.remove(note.id)
+            if unsavedNoteIDs.isEmpty { updateInstaller?.resumeIfReady() }
+            return true
+        } catch {
+            notesMessage = Self.noteSaveFailure; unsavedNoteIDs.insert(note.id); return false
+        }
+    }
+    /// Before quitting or installing an update: one more attempt for every note whose last write failed.
+    /// Returns true when nothing is left unsaved.
+    func retryUnsavedNotes() -> Bool {
+        for id in unsavedNoteIDs { if let note = notes.first(where: { $0.id == id }) { persistEdited(note) } else { unsavedNoteIDs.remove(id) } }
+        return unsavedNoteIDs.isEmpty
+    }
+    /// An explicit retry after a failed write; announces the result either way.
+    func retrySavingNote(_ noteID: UUID) {
+        guard let note = notes.first(where: { $0.id == noteID }) else { return }
+        noteSaveTasks[noteID]?.cancel(); noteSaveTasks[noteID] = nil
+        announce(persistEdited(note) ? "Note saved on this Mac" : notesMessage)
     }
 
     /// Records into one note. Text is committed when recording stops for any reason,
@@ -1774,12 +1843,15 @@ final class AppModel: ObservableObject {
                     notesMessage = "Recording stopped. Check the microphone and local model, then record again."
                 }
             }
-            let added = commitNoteRecording(noteID: noteID, text: text)
+            let commit = commitNoteRecording(noteID: noteID, text: text)
             if session.isCurrent(id) { session.finish(id) }
             recordingNoteID = nil; liveConfirmed = ""; liveVolatile = ""; level = 0
             // Keep a specific reason (canceled, no audio) instead of claiming words were saved.
-            if added { message = "Your note is saved on this Mac."; announce("Note recording stopped and saved") }
-            else if !message.localizedCaseInsensitiveContains("canceled") {
+            if commit == .saved { message = "Your note is saved on this Mac."; announce("Note recording stopped and saved") }
+            else if commit == .notSaved {
+                message = "Your words are in the note, but it couldn’t be saved on this Mac."
+                announce("Note recording stopped. The note couldn’t be saved. Choose Try again before quitting.")
+            } else if !message.localizedCaseInsensitiveContains("canceled") {
                 message = notesMessage.isEmpty ? "No speech was added to the note." : "Note recording stopped. Microphone off."
                 announce(notesMessage.isEmpty ? message : notesMessage)
             }
@@ -1798,16 +1870,27 @@ final class AppModel: ObservableObject {
         checkpoint.modified = Date()
         persistNote(checkpoint)
     }
-    @discardableResult private func commitNoteRecording(noteID: UUID, text: String) -> Bool {
-        guard let index = notes.firstIndex(where: { $0.id == noteID }) else { return false }
+    enum NoteCommit { case nothingAdded, saved, notSaved }
+    @discardableResult private func commitNoteRecording(noteID: UUID, text: String) -> NoteCommit {
+        guard let index = notes.firstIndex(where: { $0.id == noteID }) else { return .nothingAdded }
+        let editPending = noteSaveTasks[noteID] != nil
         noteSaveTasks[noteID]?.cancel(); noteSaveTasks[noteID] = nil
-        guard !TranscriptFormatting.clean(text).isEmpty else { pendingNoteGap = nil; return false }
+        guard !TranscriptFormatting.clean(text).isEmpty else {
+            // No speech, but a typed edit may still be waiting for its debounced save: write it now.
+            pendingNoteGap = nil
+            // Keep a capture error visible: a successful write of the typed edit must not clear it.
+            let captureMessage = notesMessage
+            if editPending {
+                guard persistNote(notes[index]) else { return .notSaved }
+                notesMessage = captureMessage
+            }
+            return .nothingAdded
+        }
         var body = NoteText.appending(text, to: notes[index].body)
         if let gap = pendingNoteGap, !TranscriptFormatting.clean(text).isEmpty { body += "\n\n" + NoteText.gapMarker(reason: gap) }
         pendingNoteGap = nil
         notes[index].body = body; notes[index].modified = Date()
-        persistNote(notes[index])
-        return true
+        return persistNote(notes[index]) ? .saved : .notSaved
     }
     private func startNotePulse(ring: AudioRing, sampleRate: Double, id: UUID) {
         pulse?.cancel()
@@ -1838,7 +1921,18 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Before the first explicit choice the file is unread (unset = off). Once the person interacts with the choice,
+    /// read any existing file so confirmations count it and a first save can't replace it.
+    func loadHistoryBeforeFirstChoice() {
+        guard historyRetention == nil, !previewMode, let historyStore, let stored = try? historyStore.load() else { return }
+        history = stored
+    }
+    /// Dictations a retention would remove right now; confirmations show and recheck this count.
+    func historyRemovalCount(for retention: HistoryRetention) -> Int {
+        history.count - HistoryPolicy.prune(history, now: Date(), retention: retention).count
+    }
     func chooseHistoryRetention(_ retention: HistoryRetention) {
+        loadHistoryBeforeFirstChoice()
         historyRetention = retention
         if retention == .off { clearLastDictationChange() }
         if !previewMode { UserDefaults.standard.set(retention.rawValue, forKey: "historyRetention") }
@@ -1974,9 +2068,12 @@ final class AppModel: ObservableObject {
             stop(cause: .systemBoundary); requestUnload(); return
         }
         // Stop audio before querying diagnostic state or invalidating the session.
+        let hadCapture = phase == .recording
+        if isActive { deliveryDiagnostics.begin(cause: .systemBoundary) }
         capture.stop(reusingStoppedEngine: false)
+        if hadCapture { deliveryDiagnostics.mark(.captureStopped) }
         recordStop(.systemBoundary)
-        if session.interruptForSystemBoundary() { cancel() }
+        if session.interruptForSystemBoundary() { cancel(cause: .systemBoundary) }
         else if phase == .recovery {
             recoveryActionEpoch += 1; returning = false
             target?.markFocusChanged(); dismissRecovery?()
@@ -2043,7 +2140,8 @@ final class AppModel: ObservableObject {
             modelInstalled: modelInstalled, modelRevision: manifest.revision, lastModelCheck: lastModelCheck,
             lastErrorCode: lastErrorCode, lastRecordingStop: stopDiagnostics.lastStop,
             appBuild: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "development",
-            lastRecordingStartup: startupDiagnostics.latest, lastMeeting: meetingDiagnostic()).preview()
+            lastRecordingStartup: startupDiagnostics.latest, lastMeeting: meetingDiagnostic(),
+            recentRecordingTimings: recordingTimings.records, automaticUpdateChecks: automaticUpdateChecks == true).preview()
     }
     /// Closed values only, and nil until a meeting in this run ended a stretch or failed to start.
     private func meetingDiagnostic() -> MeetingDiagnostic? {
@@ -2131,7 +2229,7 @@ final class AppModel: ObservableObject {
                 build: 21, prerelease: false))
         }
         notes = []; selectedNoteID = nil; recordingNoteID = nil; liveConfirmed = ""; liveVolatile = ""
-        if state == "notes" || state == "note-recording" || state == "note-preparing" || state == "notes-meeting" {
+        if state == "notes" || state == "note-recording" || state == "note-preparing" || state == "notes-meeting" || state == "notes-not-saved" {
             // Synthetic sample notes only; previews never read or write the Notes folder.
             let now = state == "notes-meeting" ? Date(timeIntervalSince1970: 1_800_000_000) : Date()
             var plan = Note(title: "Weekend planning", created: now.addingTimeInterval(-3 * 3600), body: "Pick up the bike from the shop on Saturday morning.\n\nAsk whether the Sunday hike still works if it rains. Maybe move it to the afternoon.")
@@ -2139,6 +2237,7 @@ final class AppModel: ObservableObject {
             var ideas = Note(created: now.addingTimeInterval(-2 * 86_400), body: "Ideas for the onboarding flow: fewer words, show the shortcut as real keys, and let people try it before choosing settings.")
             ideas.modified = now.addingTimeInterval(-2 * 86_400)
             notes = [plan, ideas]; selectedNoteID = plan.id
+            if state == "notes-not-saved" { unsavedNoteIDs = [plan.id]; notesMessage = Self.noteSaveFailure }
             if state == "note-preparing" { recordingNoteID = plan.id; _ = session.begin() }
             if state == "note-recording" {
                 recordingNoteID = plan.id
@@ -2155,7 +2254,7 @@ final class AppModel: ObservableObject {
             let samples: [(String, TimeInterval)] = [
                 ("Let’s move the design review to Thursday afternoon so everyone can join.", 12 * 60),
                 ("Add a short note to the README explaining how to download the speech model.", 58 * 60),
-                ("Refactor the settings sidebar so each section keeps its own scroll position, then run the native checks again.", 3 * 3600),
+                ("Run the native checks again after the settings change.", 3 * 3600),
                 ("Groceries: oat milk, lemons, rice, and something for Saturday dinner.", 26 * 3600),
                 ("Thanks for the notes — I’ll send an updated draft tomorrow morning.", 29 * 3600),
                 ("Remember to ask about the older-Mac test machine.", 4 * 86_400)

@@ -71,7 +71,7 @@ struct ActivationControls: View {
     }
 }
 
-/// Shared by Home, setup and Settings so each entry point uses the same editing boundary.
+/// Shared by the Dictation page, setup and Settings so each entry point uses the same editing boundary.
 struct ShortcutControl: View {
     @ObservedObject var model: AppModel
     var hero = false
@@ -87,7 +87,7 @@ struct ShortcutControl: View {
                         Text("Dictation shortcut").font(.headline)
                         Spacer()
                         Button("Change…") { recordingShortcut = model.beginShortcutEditing() }
-                            .buttonStyle(.link).accessibilityLabel("Change dictation shortcut")
+                            .buttonStyle(.link).foregroundStyle(Palette.accent).accessibilityLabel("Change dictation shortcut")
                     }
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 16) {
@@ -102,11 +102,8 @@ struct ShortcutControl: View {
                 }
             } else {
                 HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("Shortcut").font(.system(size: 13, weight: .medium))
-                        Text(gestureHint)
-                            .font(.system(size: 11)).foregroundStyle(Palette.secondary)
-                    }
+                    // The mode cards above already describe how the shortcut behaves.
+                    Text("Shortcut").font(.system(size: 13, weight: .medium))
                     Spacer(minLength: 8)
                     Keycaps(shortcut: model.dictationShortcut)
                     Button("Change…") { recordingShortcut = model.beginShortcutEditing() }.quietAction()
@@ -280,6 +277,7 @@ struct SettingsView: View {
     @State private var showingDiagnostics = false
     @State private var confirmingClear = false
     @State private var pendingRetention: HistoryRetention?
+    @State private var pendingRemoval = 0
     @State private var confirmingMeetingsDelete = false
     static let sections = [("General", "slider.horizontal.3"), ("Audio", "mic"), ("History", "clock.arrow.circlepath"), ("Privacy", "hand.raised"), ("Model", "internaldrive"), ("About", "info.circle")]
     /// Dictionary sits after Audio and Meetings after History, each only behind its developer default.
@@ -307,19 +305,19 @@ struct SettingsView: View {
                         Toggle("Play start and stop sounds", isOn: $model.soundsEnabled).labelsHidden().toggleStyle(.switch)
                     }
                 }.withinSurface(padding: 16)
-                Text("Closing Home keeps Within available in the Dock and menu bar. Quit Within exits the app completely.")
+                Text("Closing the window keeps Within available in the Dock and menu bar. Quit Within exits the app completely.")
                     .font(.system(size: 12)).foregroundStyle(Palette.secondary)
             case "Audio":
                 heading("Your microphone", detail: "Choose an input. Within never silently switches it during dictation.")
                 MicrophoneControls(model: model).withinSurface()
                 VStack(alignment: .leading, spacing: 18) {
-                    PermissionRow(title: "Microphone", detail: model.showsMeetingsSpace ? "Used only after you start dictation, a note recording or meeting notes." : "Used only after you start dictation.",
+                    PermissionRow(title: "Microphone", detail: model.showsMeetingsSpace ? "Used only after you start dictation, a note recording or meeting notes." : "Used only after you start dictation or a note recording.",
                                   allowed: model.microphoneAllowed, action: model.requestMicrophone)
                     Divider()
                     PermissionRow(title: "Accessibility", detail: "Inserts into your original field and checks focus. Optional for practice and Copy.", allowed: model.accessibilityAllowed, action: model.requestAccessibility)
                 }.withinSurface()
                 VStack(alignment: .leading, spacing: 12) {
-                    row("Mute this Mac’s sound while dictating", detail: "When another app is playing, Within silences your Mac’s sound output while you dictate and turns it back on when you stop. Videos and music keep playing silently. Nothing is muted while another app is using a microphone, such as a call. Within’s start and stop sounds are muted too. Pausing instead of muting is planned.") {
+                    row("Mute this Mac’s sound while dictating", detail: "When another app is playing, Within silences your Mac’s sound while you dictate and turns it back on when you stop. Videos and music keep playing silently. Within skips muting when it detects a call using the microphone as dictation starts.") {
                         Toggle("Mute this Mac’s sound while dictating", isOn: $model.muteOutputWhileDictating).labelsHidden().toggleStyle(.switch)
                     }
                 }.withinSurface(padding: 16)
@@ -377,17 +375,17 @@ struct SettingsView: View {
                 Text("A little more room to think.").font(Typography.display(24))
                 Text("Within, by Made Ordinary\nEngineering preview · \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "development")")
                     .font(.system(size: 13)).foregroundStyle(Palette.secondary)
-                Text("A free, open-source Mac app for local English dictation. This build is for local evaluation; release signing, supported-system and broader app compatibility checks remain pending.")
+                Text("A free, open-source Mac app for local English dictation. This engineering preview is still being tested across apps, accessibility settings and supported Macs.")
                     .font(.system(size: 12)).foregroundStyle(Palette.secondary)
                 Divider()
                 Text("Within: MIT · FluidAudio: Apache 2.0\nParakeet TDT v3: CC BY 4.0\nCore ML conversion by Fluid Inference")
                     .font(.system(size: 12)).foregroundStyle(Palette.secondary)
-                Link("Source & app license ↗", destination: URL(string: "https://github.com/madeordinary/within")!)
-                Link("FluidAudio source & license ↗", destination: URL(string: "https://github.com/FluidInference/FluidAudio")!)
+                Link("Source & app license ↗", destination: URL(string: "https://github.com/madeordinary/within")!).foregroundStyle(Palette.accent)
+                Link("FluidAudio source & license ↗", destination: URL(string: "https://github.com/FluidInference/FluidAudio")!).foregroundStyle(Palette.accent)
                 Text("Links open in your browser.").font(.system(size: 11)).foregroundStyle(Palette.secondary)
                 UpdatesPanel(model: model).withinSurface(padding: 16)
                 Button("Review diagnostics…") { showingDiagnostics = true }
-                Text("Review content-free status and error information before choosing to save a report. Nothing is sent automatically.")
+                Text("Review content-free status, error and timing information, including up to the last 30 dictations since Within opened, before choosing to save a report. Nothing is sent automatically.")
                     .font(.system(size: 11)).foregroundStyle(Palette.secondary)
                 default: EmptyView()
                 }
@@ -401,8 +399,11 @@ struct SettingsView: View {
             } message: { Text("This deletes every saved dictation from this Mac. It cannot be undone.") }
             .confirmationDialog(retentionPrompt, isPresented: Binding(get: { pendingRetention != nil }, set: { if !$0 { pendingRetention = nil } })) {
                 Button(pendingRetention == .off ? "Delete and turn off" : "Delete older dictations", role: .destructive) {
-                    if let pendingRetention { model.chooseHistoryRetention(pendingRetention) }
+                    guard let choice = pendingRetention else { return }
                     pendingRetention = nil
+                    // More dictations crossed the cutoff while deciding: ask again with the new count.
+                    if model.historyRemovalCount(for: choice) > pendingRemoval { DispatchQueue.main.async { requestRetention(choice) } }
+                    else { model.chooseHistoryRetention(choice) }
                 }
                 Button("Keep them", role: .cancel) { pendingRetention = nil }
             } message: { Text("Removed dictations cannot be recovered.") }
@@ -472,12 +473,15 @@ struct SettingsView: View {
     }
     /// Shortening retention or turning history off asks before anything is deleted.
     private func requestRetention(_ retention: HistoryRetention) {
-        let remaining = HistoryPolicy.prune(model.history, now: Date(), retention: retention).count
-        if remaining < model.history.count { pendingRetention = retention } else { model.chooseHistoryRetention(retention) }
+        // Re-tapping the value already shown (Off while nothing was chosen) changes nothing.
+        guard retention != model.effectiveRetention else { return }
+        model.loadHistoryBeforeFirstChoice()
+        let removal = model.historyRemovalCount(for: retention)
+        if removal > 0 { pendingRemoval = removal; pendingRetention = retention } else { model.chooseHistoryRetention(retention) }
     }
     private var retentionPrompt: String {
         guard let pendingRetention else { return "" }
-        let removed = model.history.count - HistoryPolicy.prune(model.history, now: Date(), retention: pendingRetention).count
+        let removed = pendingRemoval
         let noun = removed == 1 ? "1 saved dictation" : "\(removed) saved dictations"
         return pendingRetention == .off ? "Turn off history and delete \(noun)?" : "Keep \(pendingRetention.title) and delete \(noun)?"
     }
@@ -509,7 +513,7 @@ struct HelpView: View {
             VStack(alignment: .leading, spacing: 24) {
                 Text("A little help with Within.").font(Typography.display(30)).accessibilityAddTraits(.isHeader)
                 help("Start with your cursor", icon: "cursorarrow", text: "Choose an editable field in another app, then use \(model.shortcutLabel). \(model.mode == .hold ? "Hold while speaking and release to finish." : "Press once to start and again to finish.") Escape cancels without transcribing.")
-                help("Try it here first", icon: "waveform", text: "Expand Try dictation on Home. Opening the practice area does not record; choose Start practice or use the shortcut while the area is open and Within is active. Your practice words stay until you clear them or quit.")
+                help("Try it here first", icon: "waveform", text: "Expand Try dictation here on the Dictation page. Opening the practice area does not record; choose Start practice or use the shortcut while the area is open and Within is active. Your practice words stay until you clear them or quit.")
                 Button("Try dictation") { model.showPractice?() }.disabled(model.workerBusy)
                 help("When words need review", icon: "text.bubble", text: "If the destination changes or insertion is uncertain, Within keeps your words for review. Return rechecks the original field. Copy uses the clipboard only when you choose it. Closing recovery keeps pending words in memory; Discard removes them after confirmation.")
                 if model.showsMeetingsSpace {
@@ -520,7 +524,7 @@ struct HelpView: View {
                     Button("Open dictionary", action: model.openDictionarySettings)
                 }
                 help("Check the selected microphone", icon: "mic", text: "If an input disappears, reconnect it or choose another in Settings → Audio. Within does not switch devices or restart capture silently.")
-                help("One window, fewer interruptions", icon: "macwindow", text: "Dictation, Settings and Help share this window’s sidebar. Command-comma opens Settings. Closing the window leaves Within in the Dock and menu bar; Quit Within exits completely and asks before discarding active or pending dictation.")
+                help("One window, fewer interruptions", icon: "macwindow", text: "Dictation, Notes, Settings and Help share this window’s sidebar. Command-comma opens Settings. Closing the window leaves Within in the Dock and menu bar; Quit Within exits completely and asks before discarding active or pending dictation.")
                 help("Made to stay local", icon: "lock.shield", text: "The speech model is a separate, explicit download. Dictation itself runs on your Mac. No recordings are saved. Dictation history is kept only if you turn it on, only on this Mac, for as long as you choose. You choose when to check for and install app updates.")
             }.padding(.horizontal, 32).padding(.vertical, 30).frame(maxWidth: .infinity, alignment: .leading)
         }.frame(minWidth: 460, minHeight: 420).foregroundStyle(Palette.text).tint(Palette.accent)
@@ -564,7 +568,7 @@ struct UpdatesPanel: View {
                     } else {
                         Text("This release is available as a manual download on GitHub.").font(.callout)
                     }
-                    Link("Release page ↗", destination: release.pageURL).font(.system(size: 11))
+                    Link("Release page ↗", destination: release.pageURL).font(.system(size: 11)).foregroundStyle(Palette.accent)
                 }
             }
             Divider()

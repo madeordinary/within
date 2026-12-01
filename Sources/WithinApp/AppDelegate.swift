@@ -100,6 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let model else { return .terminateNow }
+        guard confirmQuitWithUnsavedNotes(model) else { return .terminateCancel }
         // An open meeting, or a finished one with an edit or a failed save still to write: quit once it is saved.
         if model.meetingNeedsSaveToQuit {
             // Logout, restart or shutdown never waits on an alert, which would sit while capture runs; neither does a
@@ -135,7 +136,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         if model.isRecordingNote {
             let alert = NSAlert(); alert.messageText = "Quit while recording a note?"
-            alert.informativeText = "Your note is saved about every ten seconds. Words from the last few seconds may be lost. Choose Stop in the note first to keep everything."
+            alert.informativeText = model.recordingNoteUnsaved
+                ? "Within couldn’t save this note recently, so words since its last successful save will be lost. Choose Stop in the note first and check that it saves."
+                : "Your note is saved about every ten seconds. Words from the last few seconds may be lost. Choose Stop in the note first to keep everything."
             alert.addButton(withTitle: "Keep Within open"); alert.addButton(withTitle: "Quit anyway")
             if runConfirmation(alert) != .alertSecondButtonReturn { return .terminateCancel }
         } else if model.phase != .ready {
@@ -145,6 +148,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             if runConfirmation(alert) != .alertSecondButtonReturn { return .terminateCancel }
         }
         model.shutdown(); return .terminateNow
+    }
+    /// Every quit path first writes pending note edits and retries failed ones; if a note still can't be saved,
+    /// the person decides. Logout, restart and shutdown never wait on an alert.
+    private func confirmQuitWithUnsavedNotes(_ model: AppModel) -> Bool {
+        model.flushNoteEdits()
+        guard !model.retryUnsavedNotes(), !Self.quitIsPowerOff else { return true }
+        let count = model.unsavedNoteIDs.count
+        let alert = NSAlert(); alert.messageText = count == 1 ? "Quit without saving a note?" : "Quit without saving \(count) notes?"
+        alert.informativeText = "Within couldn’t save the latest changes on this Mac. If you quit now, they’ll be lost. Check free space, then choose Try again in the note."
+        alert.addButton(withTitle: "Keep Within open"); alert.addButton(withTitle: "Quit anyway")
+        return runConfirmation(alert) == .alertSecondButtonReturn
     }
     /// Logout, restart or shutdown, from the quit event's reason. UNVERIFIED on a real logout; the power-off
     /// notification, when it comes first, has already started the meeting's quit.

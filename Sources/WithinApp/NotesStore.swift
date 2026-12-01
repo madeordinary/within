@@ -92,8 +92,9 @@ struct LocalDocumentStore<Document: LocalDocument> {
     }
 
     func delete(_ id: UUID) throws {
-        let target = file(for: id)
-        if FileManager.default.fileExists(atPath: target.path) { try FileManager.default.removeItem(at: target) }
+        // Remove directly: a folder that can't be searched must fail, not look like an absent file.
+        do { try FileManager.default.removeItem(at: file(for: id)) }
+        catch CocoaError.fileNoSuchFile {}
     }
 }
 

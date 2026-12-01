@@ -127,7 +127,7 @@ struct HistoryRow: View {
                     .help("Copy").accessibilityLabel("Copy dictation from \(time)")
                 Button(action: delete) { Image(systemName: "trash").frame(width: 24, height: 22) }
                     .help("Delete").accessibilityLabel("Delete dictation from \(time)")
-            }.buttonStyle(.borderless).foregroundStyle(Palette.secondary).opacity(hovering ? 1 : 0.5)
+            }.buttonStyle(.borderless).foregroundStyle(hovering ? Palette.text : Palette.secondary)
         }.padding(.horizontal, 14).padding(.vertical, 11).contentShape(Rectangle())
             .onHover { hovering = $0 }
             .accessibilityElement(children: .contain)

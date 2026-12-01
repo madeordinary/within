@@ -276,7 +276,7 @@ struct MainView: View {
                     DisclosureGroup(isExpanded: Binding(get: { practiceExpanded }, set: togglePractice)) {
                         PracticeView(model: model, embedded: true).padding(.top, 14)
                     } label: {
-                        Label("Try dictation here", systemImage: "text.cursor").font(.system(size: 13, weight: .semibold))
+                        Label("Try dictation here", systemImage: "mic").font(.system(size: 13, weight: .semibold))
                     }.withinSurface(padding: 14).id("practice")
                     if !needsSetup || model.historyRetention != nil {
                         HistorySection(model: model, openSettings: { model.showHistorySettings?() }).padding(.top, 6)
@@ -448,13 +448,16 @@ struct SetupView: View {
     @ObservedObject var model: AppModel
     var done: () -> Void = {}
     @Binding var step: Int
-    @State private var historyChoice: HistoryRetention?
+    @State private var pendingHistoryChoice: HistoryRetention?
+    @State private var pendingHistoryRemoval = 0
     @State private var weeklyUpdateChecks: Bool?
     private let steps = ["Welcome", "Microphone", "Local speech", "Shortcut", "Choices"]
     private var lastStep: Int { steps.count - 1 }
-    private var chosenHistory: HistoryRetention { historyChoice ?? model.historyRetention ?? .week }
+    /// Shows Off until the person picks a period. Finishing setup never writes a history choice: picking one
+    /// applies it at once, as in Settings, so an untouched setup leaves an unset or earlier choice as it was.
+    private var chosenHistory: HistoryRetention { model.historyRetention ?? .off }
     private var chosenUpdates: Bool { weeklyUpdateChecks ?? model.automaticUpdateChecks ?? false }
-    private func saveChoices() { model.chooseHistoryRetention(chosenHistory); model.setAutomaticUpdateChecks(chosenUpdates) }
+    private func saveChoices() { model.setAutomaticUpdateChecks(chosenUpdates) }
     private var canContinue: Bool {
         if step == 1 { return model.microphoneAllowed && model.selectedInputAvailable }
         if step == 2 { return model.modelVerified && !model.modelBusy }
@@ -500,7 +503,7 @@ struct SetupView: View {
                         heading(model.modelVerified ? "Local speech is ready." : "Keep transcription local.", detail: model.modelVerified ? "Your speech model is installed. You can dictate without an internet connection." : "Download the speech model once. Your recordings and transcripts aren’t sent to a transcription service.")
                         ModelPanel(model: model, allowRemoval: !model.modelVerified).withinSurface()
                     } else if step == 3 {
-                        heading("Make the shortcut yours.", detail: "Choose a key and how it behaves. Then try a few words on Home.")
+                        heading("Make the shortcut yours.", detail: "Choose a key and how it behaves. Then try a few words on the Dictation page.")
                         ActivationControls(model: model).withinSurface()
                         MicrophoneControls(model: model).withinSurface()
                         if !model.microphoneAllowed {
@@ -521,7 +524,7 @@ struct SetupView: View {
                             Text("Keep a history of your dictations?").font(.system(size: 13, weight: .semibold))
                             Text("Find and copy past dictations later. History stays on this Mac, is left out of Time Machine backups and is never uploaded.")
                                 .font(.system(size: 12)).foregroundStyle(Palette.secondary).fixedSize(horizontal: false, vertical: true)
-                            HistoryRetentionPicker(selection: Binding(get: { chosenHistory }, set: { historyChoice = $0 }))
+                            HistoryRetentionPicker(selection: Binding(get: { chosenHistory }, set: requestHistoryChoice))
                             Text(chosenHistory.keepsHistory ? "Only words you insert or copy are kept. Practice, canceled and discarded words never are." : "Nothing will be saved.")
                                 .font(.system(size: 12)).foregroundStyle(Palette.secondary)
                         }.withinSurface()
@@ -558,13 +561,38 @@ struct SetupView: View {
                         .disabled(!model.canStart).keyboardShortcut(.defaultAction)
                 }
                 HStack {
-                    if step > 0 { Button("Back") { step -= 1 }.buttonStyle(.link) }
+                    if step > 0 { Button("Back") { step -= 1 }.buttonStyle(.link).foregroundStyle(Palette.accent) }
                     Spacer()
-                    if step == lastStep { Button("Finish without practicing") { saveChoices(); model.completeSetup(); done() }.buttonStyle(.link) }
+                    if step == lastStep { Button("Finish without practicing") { saveChoices(); model.completeSetup(); done() }.buttonStyle(.link).foregroundStyle(Palette.accent) }
                 }.font(.system(size: 12))
             }.padding(.horizontal, 28).padding(.vertical, 20)
         }.frame(minWidth: 540, minHeight: 520).background(Palette.canvas).foregroundStyle(Palette.text).tint(Palette.accent)
             .onAppear { model.refreshPermissions() }
+            .confirmationDialog(historyPrompt, isPresented: Binding(get: { pendingHistoryChoice != nil }, set: { if !$0 { pendingHistoryChoice = nil } })) {
+                Button(pendingHistoryChoice == .off ? "Delete and turn off" : "Delete older dictations", role: .destructive) {
+                    guard let choice = pendingHistoryChoice else { return }
+                    pendingHistoryChoice = nil
+                    // More dictations crossed the cutoff while deciding: ask again with the new count.
+                    let removal = model.historyRemovalCount(for: choice)
+                    if removal > pendingHistoryRemoval { DispatchQueue.main.async { requestHistoryChoice(choice) } }
+                    else { model.chooseHistoryRetention(choice) }
+                }
+                Button("Keep them", role: .cancel) { pendingHistoryChoice = nil }
+            } message: { Text("Removed dictations cannot be recovered.") }
+    }
+    /// Reopened setup asks before a shorter period would delete saved dictations, as Settings does.
+    private func requestHistoryChoice(_ retention: HistoryRetention) {
+        // Re-tapping the value already shown (Off while nothing was chosen) changes nothing.
+        guard retention != chosenHistory else { return }
+        model.loadHistoryBeforeFirstChoice()
+        let removal = model.historyRemovalCount(for: retention)
+        if removal > 0 { pendingHistoryRemoval = removal; pendingHistoryChoice = retention } else { model.chooseHistoryRetention(retention) }
+    }
+    private var historyPrompt: String {
+        guard let pendingHistoryChoice else { return "" }
+        let removed = pendingHistoryRemoval
+        let noun = removed == 1 ? "1 saved dictation" : "\(removed) saved dictations"
+        return pendingHistoryChoice == .off ? "Turn off history and delete \(noun)?" : "Keep \(pendingHistoryChoice.title) and delete \(noun)?"
     }
     private func heading(_ title: String, detail: String) -> some View {
         VStack(alignment: .leading, spacing: 9) {
@@ -763,7 +791,7 @@ struct DiagnosticsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Review diagnostics").font(.system(size: 24, weight: .semibold))
-            Text("Nothing is sent automatically. This is the complete report that will be saved.").font(.system(size: 12)).foregroundStyle(Palette.secondary)
+            Text("Nothing is sent automatically. This is the complete report that will be saved, including content-free timings for up to the last 30 dictations since Within opened.").font(.system(size: 12)).foregroundStyle(Palette.secondary)
             ScrollView { Text(text).font(.system(size: 11, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(12) }
                 .frame(height: 330).background(Palette.surface, in: RoundedRectangle(cornerRadius: 8))
             if !saveMessage.isEmpty { Text(saveMessage).font(.system(size: 12)) }
