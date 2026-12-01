@@ -4,34 +4,57 @@
   <img src="https://raw.githubusercontent.com/madeordinary/within/main/docs/brand/within-logo.png" alt="Within app icon" width="144" height="144">
 </p>
 
-Native macOS dictation with on-device transcription and explicit control over recording, insertion, and copying.
+<p align="center">
+  Private English dictation for the Mac. Hold your shortcut, speak, and the words appear in the text field you were using.<br>
+  Transcription runs on your Mac. No account, no cloud transcription; after the one-time model download you can dictate offline.
+</p>
 
-**Engineering preview.** Build 17 uses Made Ordinary’s self-signed certificate. Build 18 introduces Developer ID signing for distribution outside the Mac App Store. Cross-app compatibility, accessibility, and supported-system validation are still pending; see [validation](docs/VALIDATION.md).
+<p align="center">
+  <a href="https://github.com/madeordinary/within/releases/latest/download/Within.dmg"><strong>Download Within.dmg</strong></a>
+  · Apple silicon · macOS 14 or later · Free and open source
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/within-dictation-dark.png">
+    <img src="docs/images/within-dictation-light.png" alt="Within's Dictation page: a sidebar with Dictation, Notes, Settings and Help; the dictation shortcut shown as a Left Control key; the microphone picker; a practice area; and a history list of three recent dictations with copy and delete buttons." width="720">
+  </picture>
+  <br><sub>The Dictation page with optional seven-day history turned on.</sub>
+</p>
+
+**Engineering preview.** Release downloads from build 18 on are signed with Developer ID and notarized by Apple. Build 20 adds in-app update installation. Testing across apps, accessibility, and older Macs and macOS versions is still in progress; see [validation](docs/VALIDATION.md).
+
+## What it does
+
+- **Dictation.** Click into a supported editable field in another app and use your shortcut. Within transcribes your speech with a local Parakeet model and replaces the field's selection with the words. If insertion is uncertain, Within keeps the words for review so you can insert them again, copy them or discard them.
+- **Notes.** Type or talk into a page. Spoken words appear in batches, often several seconds behind your speech. Within saves notes as files on this Mac, where Time Machine can back them up. It never writes audio files.
+- **History, if you want it.** Setup and Settings ask whether to keep dictations and for how long: Off, 24 hours, 7 days, 30 days or until you delete them. History stays on this Mac and out of Time Machine backups.
+- **Quiet media, if you want it.** Mutes your Mac's sound while you dictate, for example over music or a video. Within skips muting when it detects a call app using the microphone as dictation starts. Calls in Safari aren't detected yet.
+
+## Privacy
 
 “Nothing crosses a boundary without your choice.”
 
-- Recording starts only through an explicit shortcut or app action, including Record in a note.
-- A separately downloaded Parakeet model transcribes locally.
-- Direct insertion uses Accessibility and rechecks the original destination.
-- Uncertain insertion keeps words available for review, explicit Copy, or Discard.
-- No account, telemetry, or cloud transcription. Dictation history is off until you choose it, and then stays on this Mac for as long as you pick.
-- Notes: type or talk into a page; words appear as you speak and are saved only on this Mac. Audio is never saved.
-- Optional: mute your Mac's sound while you dictate (for example over YouTube or music); calls are never muted.
+- Recording starts only when you use your shortcut or choose an action such as **Start practice** or **Record** in a note. Granting Microphone permission does not start recording.
+- The speech model (about 630 MB) downloads from Hugging Face only when you choose **Download local model**. Transcription then runs locally.
+- No account, telemetry or cloud transcription.
+- Within uses the clipboard only when you choose **Copy** or turn on the experimental compatibility paste.
+- Automatic update checks are off until you turn them on. A check asks GitHub for this repository's release list and sends no dictation, notes or usage data. **Install Update…** downloads the signed update feed and disk image from GitHub.
 
-See [privacy and boundaries](docs/PRIVACY.md) before trying the preview.
+Read [privacy and boundaries](docs/PRIVACY.md) before trying the preview.
 
-## Download
+## Install
 
-Within needs a Mac with Apple silicon (M1 or later) and macOS 14 or later.
+1. Download **[Within.dmg](https://github.com/madeordinary/within/releases/latest/download/Within.dmg)**. This link always gets the newest build; every build is listed under [Releases](https://github.com/madeordinary/within/releases).
+2. Open the DMG and drag **Within** onto the **Applications** folder.
+3. Open Within from Applications and choose **Open** if macOS asks you to confirm. Setup walks through your microphone, the local speech model, your shortcut and your history and update choices.
 
-1. Download **[Within.dmg](https://github.com/madeordinary/within/releases/latest/download/Within.dmg)**. This link always gets the newest build. Every build is also listed under [Releases](https://github.com/madeordinary/within/releases).
-2. Open the downloaded DMG and drag **Within** onto the **Applications** folder.
+Within asks for Microphone access to record and Accessibility access to insert words into other apps. Practice and **Copy** work without Accessibility.
 
-### Opening Within the first time
+<details>
+<summary>Opening build 17 or earlier</summary>
 
-For build 18 or later, open Within from Applications. Choose **Open** if macOS asks you to confirm the downloaded app. Within requests Microphone when needed for recording and Accessibility for insertion into another app.
-
-**Build 17 and earlier.** macOS can block the first open of these older builds. To open one you intentionally downloaded:
+Builds 17 and earlier are not notarized, so macOS may block their first open. To open one you intentionally downloaded:
 
 1. Double-click **Within** in Applications. macOS says **“Within” Not Opened** and offers **Move to Trash** or **Done**. Click **Done**.
 2. Open **System Settings** and choose **Privacy & Security** in the sidebar.
@@ -41,11 +64,29 @@ For build 18 or later, open Within from Applications. Choose **Open** if macOS a
 
 Don't see **Open Anyway**? Double-click Within again, then go straight back to Privacy & Security; the button only shows for a while after a blocked open. On macOS 14 you can instead Control-click Within in Applications and choose **Open**.
 
-To update later, see [Updates](#updates).
+</details>
 
-## Build and test
+## Using Within
 
-Use an Apple Silicon Mac and Xcode with Swift 6.2. The deployment target is macOS 14; this is not a claim that every supported OS/hardware combination has been validated.
+Within has one window with a sidebar: **Dictation** and **Notes**, then **Settings** and **Help**. Open Settings with **Command-comma**. Within also appears in the Dock, the Command-Tab switcher and the menu bar.
+
+- **Dictate into another app.** Click into a text field, then hold Control–Shift–Space (the default), speak and release. A small recording pill shows while you speak. It doesn't take focus from the app you're typing in. **Escape** cancels the dictation and discards it. A dictation can last up to five minutes.
+- **Choose how the shortcut works.** Choose **Change…** on the Dictation page, in setup or in Settings to record another combination or a single key: Left or Right Control, Right Option or Right Command. **Hold to talk** records while you hold the shortcut. **Press to start / stop** starts with one press and finishes with the next. Single keys need Accessibility access to work in other apps.
+- **Practice first.** On the Dictation page, expand **Try dictation here** for a temporary practice field. Practice text stays until you clear it or quit.
+- **If words don't arrive.** When insertion is uncertain, Within keeps the words in its window. If focus moved before the words were inserted, choose **Return to … and Insert**. If the app may already have received them, check the field first to avoid duplicate text, then choose **Copy** or **Discard…**.
+- **Close or quit.** Closing the window keeps your shortcut and the menu bar item working. **Quit Within** exits and asks before discarding an active or pending dictation.
+
+Compatibility paste, in Settings → Privacy, is an experimental fallback for fields that don't accept direct insertion. It briefly uses the clipboard and is off by default.
+
+## Updates
+
+Choose **Check for Updates…** in the Within menu or **Check for Updates** in **Settings → About**, or turn on the weekly check. The link above always points to the release GitHub marks as latest. From build 20, choose **Install Update…** in Settings → About when a new release is available. Within downloads the signed update, verifies it and relaunches when you approve.
+
+Using build 19 or earlier? Install build 20 or later once by hand. Quit Within, open the new DMG and drag Within over your current copy. Your settings, history and notes are stored separately and should stay. When upgrading from build 17 or earlier, macOS may ask for Microphone or Accessibility access again.
+
+## Build from source
+
+Use an Apple silicon Mac and Xcode with Swift 6.2. The deployment target is macOS 14. That is a build target, not a claim that every supported OS and hardware combination has been tested.
 
 ```sh
 git clone https://github.com/madeordinary/within.git
@@ -55,26 +96,12 @@ cd within
 open build/Within.app
 ```
 
-The scripts fetch a pinned FluidAudio source revision, apply the checked-in patch, and build locally. Dependency preparation requires network access. Builds are signed ad hoc unless the maintainer's self-signed "Within Signing" certificate is in the keychain; neither is an Apple-trusted distribution identity. Model weights are downloaded separately after choosing **Download local model** in the app.
+The scripts fetch a pinned FluidAudio source revision and apply the checked-in patch; Swift Package Manager also downloads the pinned Sparkle framework. Preparing dependencies needs network access. Local builds are signed ad hoc, or with the maintainer's self-signed "Within Signing" certificate when it is in the keychain. Neither is an Apple-trusted distribution identity, so macOS may ask you to approve permissions again after a rebuild. Download the model in the app with **Download local model**.
 
-Granting Microphone permission does not start recording. Practice and explicit Copy work without Accessibility permission; direct insertion requires it. Home and setup include a microphone selector. The default shortcut is Control–Shift–Space; choose **Change…** on Home, in setup or Settings to record another combination or a single left/right modifier, including Right Control. Modifier-only shortcuts require Accessibility for use in other apps. Shortcut editing never starts dictation. Compatibility paste is experimental and off by default.
-
-## Using the app
-
-Within uses one main window and appears in the Dock, Command-Tab switcher, and menu bar. First launch walks through setup in that window. On Home, expand **Try dictation** for a temporary practice field and sample phrase. Recording starts only when you choose **Start practice** or use the shortcut while the area is open and Within is active. For another app, focus its text field before using the shortcut.
-
-Open Settings with **Command-comma** or the gear button, and Help from the toolbar or Help menu. Both use the same window; **Back** returns to the previous page. Closing the window leaves shortcuts and the menu bar available; click Within in the Dock to reopen it. Leaving an active practice session asks before canceling. Practice text survives navigation until you clear it or quit. Recovery words also survive Back or closing; choose **Review words** to return. **Quit Within** exits completely and asks before discarding active or pending dictation.
-
-After building, you can copy `build/Within.app` into Applications for a stable launch location. Local ad-hoc rebuilds may require macOS to approve permissions again. Native Liquid Glass controls are used on macOS 26 and later, with standard controls on earlier systems; content supports light and dark appearance.
-
-## Updates
-
-Test builds are published as GitHub releases tagged `v<version>-build<number>`; they are engineering previews (builds 12–15 were marked pre-release). Choose **Check for Updates…** in the Within menu, or turn on the weekly check in setup or Settings → About. It is off unless you choose it. A check asks GitHub for this repository's release list and sends no dictation, notes or usage data. From build 20, choose **Install Update…** in Settings → About when a new release is available. Within opens the installer, verifies the signed download, and relaunches when you approve. If you currently use build 19 or earlier, install the first updater-enabled build manually. Quit Within, open its DMG, drag Within over your current copy, and reopen it. Your settings, history and notes stay. When upgrading from build 17 or earlier to a Developer ID build, macOS may ask for Microphone or Accessibility again.
-
-Maintainers build a signed candidate with `./scripts/release.sh`. The separate notarization step submits its DMG to Apple, staples the ticket, verifies Gatekeeper acceptance and writes the final checksum. See the [publication workflow](docs/PUBLICATION.md).
+Maintainers build a signed release candidate with `./scripts/release.sh`. A separate notarization step submits its DMG to Apple, staples the ticket, checks Gatekeeper and writes the final checksum. See the [publication workflow](docs/PUBLICATION.md).
 
 ## Contribute
 
-Read [contributing](CONTRIBUTING.md), [architecture](docs/ARCHITECTURE.md), and the [publication policy](docs/PUBLICATION.md). Reports should use synthetic text and include only the details needed to reproduce the issue.
+Read [contributing](CONTRIBUTING.md), [architecture](docs/ARCHITECTURE.md) and the [publication policy](docs/PUBLICATION.md). Reports should use synthetic text and include only the details needed to reproduce the issue.
 
-The application source is MIT licensed. Model weights and dependencies retain their own licenses; see [third-party notices](THIRD_PARTY_NOTICES.md).
+The application source is MIT licensed. Model weights and dependencies keep their own licenses; see [third-party notices](THIRD_PARTY_NOTICES.md).

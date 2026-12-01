@@ -23,6 +23,10 @@
 !/docs/brand/
 /docs/brand/*
 !/docs/brand/within-logo.png
+!/docs/images/
+/docs/images/*
+!/docs/images/within-dictation-dark.png
+!/docs/images/within-dictation-light.png
 
 .DS_Store
 .build/

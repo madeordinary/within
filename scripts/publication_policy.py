@@ -106,6 +106,8 @@ docs/PRIVACY.md
 docs/PUBLICATION.md
 docs/VALIDATION.md
 docs/brand/within-logo.png
+docs/images/within-dictation-dark.png
+docs/images/within-dictation-light.png
 scripts/build.sh
 scripts/make-appcast.py
 scripts/download-development-model.py
@@ -182,6 +184,14 @@ def tree_entries(root: Path, revision: str) -> list[Entry]:
     return entries
 
 
+# Reviewed binary assets: the logo and synthetic app renders (no personal content).
+PUBLIC_PNG_PATHS = frozenset({
+    "docs/brand/within-logo.png",
+    "docs/images/within-dictation-dark.png",
+    "docs/images/within-dictation-light.png",
+})
+
+
 def inspect_content(label: str, data: bytes) -> None:
     for category, pattern in PATTERNS:
         match = pattern.search(data)
@@ -199,7 +209,7 @@ def validated_blobs(root: Path, entries: list[Entry]) -> list[tuple[Entry, bytes
         if entry.mode not in {"100644", "100755"}:
             raise PolicyError(f"{entry.path}: only regular files may be published.")
         data = git(root, "cat-file", "blob", entry.oid)
-        if entry.path == "docs/brand/within-logo.png":
+        if entry.path in PUBLIC_PNG_PATHS:
             if not data.startswith(b"\x89PNG\r\n\x1a\n"):
                 raise PolicyError(f"{entry.path}: expected the reviewed PNG asset.")
         else:

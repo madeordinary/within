@@ -5,7 +5,7 @@ Publish what users and contributors need to understand, build, test, and safely 
 ## Public material
 
 - Application source, focused tests, dependency patches, and reproducible build scripts.
-- Required licenses, attribution, app metadata, and approved brand assets.
+- Required licenses, attribution, app metadata, approved brand assets, and reviewed screenshots rendered from synthetic app states.
 - Concise usage, architecture, privacy, contribution, and validation documentation.
 - User-visible changes and scoped verification results needed to review a change.
 
