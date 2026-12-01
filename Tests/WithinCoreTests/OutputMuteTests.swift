@@ -24,6 +24,16 @@ final class OutputMuteTests: XCTestCase {
         XCTAssertFalse(OutputMutePolicy.shouldMute(enabled: true, clients: music, selfBundleID: me, deviceAlreadyMuted: true))
     }
 
+    func testSafariAndWebKitMicrophoneUseCountsAsACall() {
+        for id in ["com.apple.Safari", "com.apple.SafariTechnologyPreview", "com.apple.WebKit.GPU", "com.apple.WebKit.WebContent"] {
+            let clients = [client(id, input: true, output: true), client("com.spotify.client", output: true)]
+            XCTAssertFalse(OutputMutePolicy.shouldMute(enabled: true, clients: clients, selfBundleID: me, deviceAlreadyMuted: false), id)
+        }
+        let playingOnly = [client("com.apple.WebKit.GPU", output: true)]
+        XCTAssertTrue(OutputMutePolicy.shouldMute(enabled: true, clients: playingOnly, selfBundleID: me, deviceAlreadyMuted: false),
+                      "a web video without the microphone is still muted")
+    }
+
     func testAppleSystemServicesWithInputAreNotCalls() {
         let clients = [client("com.apple.corespeechd", input: true), client("org.mozilla.firefox", output: true)]
         XCTAssertTrue(OutputMutePolicy.shouldMute(enabled: true, clients: clients, selfBundleID: me, deviceAlreadyMuted: false))

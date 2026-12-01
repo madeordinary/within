@@ -3,9 +3,13 @@ import Foundation
 /// Opt-in "mute this Mac's sound while dictating". Pure decisions; the app applies them.
 /// Other apps keep playing silently. A call (another app using a microphone) is never muted.
 public enum OutputMutePolicy {
-    /// Apple system services that keep audio sessions open are not treated as calls; FaceTime is.
+    /// Apple system services that keep audio sessions open are not treated as calls. FaceTime is, and so
+    /// are Safari and its WebKit processes, which capture the microphone for web calls.
     static func isCallLike(_ client: AudioClientSnapshot) -> Bool {
-        client.runningInput && (!client.bundleID.hasPrefix("com.apple.") || client.bundleID == "com.apple.FaceTime")
+        guard client.runningInput else { return false }
+        let id = client.bundleID
+        guard id.hasPrefix("com.apple.") else { return true }
+        return id == "com.apple.FaceTime" || id.hasPrefix("com.apple.Safari") || id.hasPrefix("com.apple.WebKit.")
     }
 
     public static func shouldMute(enabled: Bool, clients: [AudioClientSnapshot], selfBundleID: String, deviceAlreadyMuted: Bool) -> Bool {
