@@ -58,13 +58,16 @@ done
 codesign --force --sign "${identity:--}" "${signing_options[@]}" "$framework"
 entitlements="Entitlements.plist"
 team="$(codesign -dv "$framework" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
-if [ "${1:-}" != "--distribution" ] && { [ -z "$team" ] || [ "$team" = "not set" ]; }; then
+# Relax only for an ad-hoc signature or an explicit "not set"; unrecognized output keeps the reviewed entitlements.
+if [ "${1:-}" != "--distribution" ] && { [ -z "$identity" ] || [ "$identity" = "-" ] || [ "$team" = "not set" ]; }; then
     # Ad-hoc and self-signed local builds have no Team ID, so the hardened runtime's
     # library validation refuses to load the embedded Sparkle framework. Relax it only
     # for those local builds; team-signed and distribution builds keep the reviewed
     # entitlements unchanged.
-    entitlements="$within_root/.build/local-build-entitlements.plist"
-    cp Entitlements.plist "$entitlements"
+    mkdir -p "$within_root/.build"
+    entitlements="$(mktemp "$within_root/.build/local-entitlements.XXXXXX")"
+    trap 'rm -f "$entitlements"' EXIT
+    cat Entitlements.plist > "$entitlements"
     /usr/libexec/PlistBuddy -c 'Add :com.apple.security.cs.disable-library-validation bool true' "$entitlements" >/dev/null
 fi
 codesign --force --sign "${identity:--}" "${signing_options[@]}" --entitlements "$entitlements" "$bundle"

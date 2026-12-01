@@ -38,9 +38,11 @@ verify_entitlements() {
     local extracted
     extracted="$(mktemp "$scratch/entitlements.XXXXXX")"
     codesign -d --entitlements - --xml "$1" > "$extracted" 2>/dev/null || fail "Couldn't read the app's entitlements."
+    # Compare canonical serializations: Python's == would accept the integer 1 for a reviewed true.
     python3 -I -c 'import plistlib, sys
 with open(sys.argv[1], "rb") as signed, open(sys.argv[2], "rb") as reviewed:
-    sys.exit(0 if plistlib.load(signed) == plistlib.load(reviewed) else 1)' "$extracted" Entitlements.plist \
+    canonical = [plistlib.dumps(plistlib.load(f), sort_keys=True) for f in (signed, reviewed)]
+sys.exit(0 if canonical[0] == canonical[1] else 1)' "$extracted" Entitlements.plist \
         || fail "The app's entitlements differ from Entitlements.plist."
     rm -f "$extracted"
 }
@@ -53,7 +55,10 @@ verify_image() {
     verify_signature "$mount/Within.app" "$app_id"
     verify_entitlements "$mount/Within.app"
     test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$mount/Within.app/Contents/Info.plist")" = "$build"
-    test "$(/usr/libexec/PlistBuddy -c 'Print SUPublicEDKey' "$mount/Within.app/Contents/Info.plist")" = "$(/usr/libexec/PlistBuddy -c 'Print SUPublicEDKey' Info.plist)"
+    local shipped_key reviewed_key
+    shipped_key="$(/usr/libexec/PlistBuddy -c 'Print SUPublicEDKey' "$mount/Within.app/Contents/Info.plist")" || fail "Couldn't read the app's update key."
+    reviewed_key="$(/usr/libexec/PlistBuddy -c 'Print SUPublicEDKey' Info.plist)" || fail "Couldn't read the reviewed update key."
+    [ -n "$reviewed_key" ] && [ "$shipped_key" = "$reviewed_key" ] || fail "The app's update key differs from Info.plist."
     test -s "$mount/.DS_Store" && test -s "$mount/.background/background.tiff" || fail "Incomplete DMG layout."
 }
 
@@ -97,7 +102,8 @@ if [ "$#" -gt 0 ]; then
 fi
 
 [ ! -e "$out" ] || fail "$out already exists. Use --notarize to finish that candidate."
-[ -z "$(git status --porcelain --untracked-files=no)" ] || fail "Commit tracked changes before building a release."
+tracked_changes="$(git status --porcelain --untracked-files=no)" || fail "Couldn't read the Git status."
+[ -z "$tracked_changes" ] || fail "Commit tracked changes before building a release."
 identity="${WITHIN_SIGNING_IDENTITY:-}"
 if [ -z "$identity" ]; then
     identity="$(security find-identity -v -p codesigning | awk '/"Developer ID Application:/ {print $2}')"
