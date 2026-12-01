@@ -26,10 +26,10 @@
 
 ## What it does
 
-- **Dictation.** Click into a supported editable field in another app and use your shortcut. Within transcribes your speech with a local Parakeet model and replaces the field's selection with the words. If insertion is uncertain, Within keeps the words for review so you can insert them again, copy them or discard them.
+- **Dictation.** Click into a supported editable field in another app and use your shortcut. Within transcribes your speech with a local Parakeet model and replaces the field's selection with the words. If focus moves away or insertion is uncertain, Within keeps the words for review: return and insert them when focus moved, or copy or discard them.
 - **Notes.** Type or talk into a page. Spoken words appear in batches, often several seconds behind your speech. Within saves notes as files on this Mac, where Time Machine can back them up. It never writes audio files.
-- **History, if you want it.** Setup and Settings ask whether to keep dictations and for how long: Off, 24 hours, 7 days, 30 days or until you delete them. History stays on this Mac and out of Time Machine backups.
-- **Quiet media, if you want it.** Mutes your Mac's sound while you dictate, for example over music or a video. Within skips muting when it detects a call app using the microphone as dictation starts. Calls in Safari aren't detected yet.
+- **History, if you want it.** Off until you choose it in setup, on the Dictation page or in Settings. Then you pick how long dictations are kept: 24 hours, 7 days, 30 days or until you delete them. History stays on this Mac and out of Time Machine backups.
+- **Quiet media, if you want it.** Mutes your Mac's sound while you dictate, for example over music or a video. Within skips muting when it detects a call using the microphone as dictation starts.
 
 ## Privacy
 
