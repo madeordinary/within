@@ -142,10 +142,15 @@ func nativeChecks(to output: URL) throws {
     settings.beginSheet(shortcutSheet)
     let reopenedToSheet = AppDelegate.presentationWindow(requested: home, windows: [home, settings, shortcutSheet]) === shortcutSheet
     let settingsKeepsSheet = AppDelegate.presentationWindow(requested: settings, windows: [home, settings, shortcutSheet]) === shortcutSheet
+    // With sheets on both windows, the requested window's own sheet comes forward.
+    let homeSheet = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
+    home.beginSheet(homeSheet)
+    let requestedSheetFirst = AppDelegate.presentationWindow(requested: home, windows: [settings, home, shortcutSheet, homeSheet]) === homeSheet
+    home.endSheet(homeSheet); homeSheet.orderOut(nil)
     settings.endSheet(shortcutSheet); shortcutSheet.orderOut(nil)
     let homeAfterSheet = AppDelegate.presentationWindow(requested: home, windows: [home, settings]) === home
     home.orderOut(nil); settings.orderOut(nil)
-    let sheetRoutingPassed = homeWithoutSheet && reopenedToSheet && settingsKeepsSheet && homeAfterSheet
+    let sheetRoutingPassed = homeWithoutSheet && reopenedToSheet && settingsKeepsSheet && requestedSheetFirst && homeAfterSheet
 
     let recoveryWindow = NSWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: false)
     let otherWindow = NSWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: false)
@@ -166,18 +171,18 @@ func nativeChecks(to output: URL) throws {
         && !AppDelegate.practiceIsActive(navigation: navigation, windowIsKey: false, appIsActive: true, hasDialog: false)
         && !AppDelegate.practiceIsActive(navigation: navigation, windowIsKey: true, appIsActive: false, hasDialog: false)
         && !AppDelegate.practiceIsActive(navigation: navigation, windowIsKey: true, appIsActive: true, hasDialog: true)
-    navigationPassed = !navigate(.settings, blocked: true) && navigation.page == .home && navigationPassed
+    navigationPassed = !navigate(.notes, blocked: true) && navigation.page == .home && navigationPassed
     _ = navigationModel.beginShortcutEditing()
     navigationPassed = !navigate(.help) && navigation.page == .home && navigationPassed
     navigationModel.endShortcutEditing()
-    navigationPassed = navigate(.settings) && !AppDelegate.practiceIsActive(navigation: navigation,
+    navigationPassed = navigate(.notes) && !AppDelegate.practiceIsActive(navigation: navigation,
         windowIsKey: true, appIsActive: true, hasDialog: false) && navigationPassed
-    navigationPassed = navigate(.help) && navigation.backDestination == .settings && navigationPassed
-    navigationPassed = navigate(navigation.backDestination, back: true) && navigation.page == .settings && navigationPassed
+    navigationPassed = navigate(.help) && navigation.backDestination == .notes && navigationPassed
+    navigationPassed = navigate(navigation.backDestination, back: true) && navigation.page == .notes && navigationPassed
     navigationPassed = navigate(.home, practice: false) && !navigation.showsPractice && navigationPassed
     navigationPassed = navigate(.setup) && navigationPassed
     navigation.setupStep = 3
-    navigationPassed = navigate(.settings) && navigate(navigation.backDestination, back: true)
+    navigationPassed = navigate(.help) && navigate(navigation.backDestination, back: true)
         && navigation.page == .setup && navigation.setupStep == 3 && navigationPassed
     navigationPassed = navigationModel.phase == .ready && !navigationModel.workerBusy
         && navigationModel.practiceText == "Synthetic practice retained across pages." && navigationPassed
@@ -185,7 +190,7 @@ func nativeChecks(to output: URL) throws {
     let leavingPractice = fixture("practice-recording")
     let practiceNavigation = AppNavigation()
     _ = practiceNavigation.navigate(to: .home, practice: true, model: leavingPractice, blocked: false, confirmPracticeExit: { false })
-    let stayedInPractice = !practiceNavigation.navigate(to: .settings, model: leavingPractice, blocked: false, confirmPracticeExit: { false })
+    let stayedInPractice = !practiceNavigation.navigate(to: .notes, model: leavingPractice, blocked: false, confirmPracticeExit: { false })
         && practiceNavigation.showsPractice && leavingPractice.phase == .recording
     let canceledOnCollapse = practiceNavigation.navigate(to: .home, practice: false, model: leavingPractice, blocked: false, confirmPracticeExit: { true })
         && !practiceNavigation.showsPractice && leavingPractice.phase == .ready
@@ -206,7 +211,7 @@ func nativeChecks(to output: URL) throws {
     let pending = fixture("recovery")
     let pendingWords = pending.pendingText
     var recoveryNavigationPassed = true
-    for page: AppPage in [.recovery, .home, .settings, .help, .recovery] {
+    for page: AppPage in [.recovery, .home, .notes, .help, .recovery] {
         recoveryNavigationPassed = recoveryNavigation.navigate(to: page, model: pending, blocked: false, confirmPracticeExit: { false })
             && pending.pendingText == pendingWords && pending.phase == .recovery && !pending.canStart && recoveryNavigationPassed
     }
@@ -640,7 +645,7 @@ func nativeChecks(to output: URL) throws {
     recoverySwitchPassed = switching.pendingText == transcribed && switching.session.showingOriginal
         && switching.session.originalTranscription == nil && recoverySwitchPassed
     let switchNavigation = AppNavigation()
-    for page: AppPage in [.recovery, .home, .settings, .help, .recovery] {
+    for page: AppPage in [.recovery, .home, .notes, .help, .recovery] {
         recoverySwitchPassed = switchNavigation.navigate(to: page, model: switching, blocked: false, confirmPracticeExit: { false })
             && switching.pendingText == transcribed && switching.session.alternateTranscript == spellings && recoverySwitchPassed
     }
@@ -777,6 +782,17 @@ func nativeChecks(to output: URL) throws {
     let meetingSpaceStartsBefore = [MeetingSourceAudit.microphoneStarts, MeetingSourceAudit.appAudioStarts]
     let unusedMeetings = output.deletingLastPathComponent().appendingPathComponent("unused").appendingPathComponent("Meetings.noindex")
     /// Lays the window out and draws it once, then lets its appear actions and tasks run.
+    /// Hosts the Settings window's pane content, as the window shows it.
+    func hostSettings(_ model: AppModel) {
+        let host = NSHostingView(rootView: SettingsWindowView(model: model))
+        host.frame = NSRect(x: 0, y: 0, width: 680, height: 620)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        if let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) { host.cacheDisplay(in: host.bounds, to: bitmap) }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        window.contentView = nil; window.orderOut(nil)
+    }
     func hostWindow(_ model: AppModel, _ navigation: AppNavigation, width: CGFloat = 900) {
         let host = NSHostingView(rootView: AppWindowView(model: model, navigation: navigation, togglePractice: { _ in }))
         host.frame = NSRect(x: 0, y: 0, width: width, height: 700)
@@ -933,10 +949,26 @@ func nativeChecks(to output: URL) throws {
             && SettingsView.sections(for: model).map(\.0) == SettingsView.sections(showingDictionary: model.showsPersonalDictionary).map(\.0)
     }
     let hiddenSettings = fixture("settings-privacy-saved-meetings")
-    let hiddenSettingsNavigation = AppNavigation()
-    _ = hiddenSettingsNavigation.navigate(to: .settings, model: hiddenSettings, blocked: false, confirmPracticeExit: { false })
     hiddenSettings.settingsSection = "Meetings"
-    hostWindow(hiddenSettings, hiddenSettingsNavigation)
+    hostSettings(hiddenSettings)
+    // Settings opens in its own window: one toolbar item per pane, deep links select a shown pane, an unknown
+    // pane keeps the last one, and a pane can't change while a shortcut is being edited.
+    let settingsModel = fixture("ready")
+    let settingsWindow = SettingsWindowController(model: settingsModel, delegate: AppDelegate())
+    settingsWindow.select("Audio")
+    let settingsToolbar = settingsWindow.window.toolbar
+    var settingsWindowPassed = settingsToolbar.map { settingsWindow.toolbarDefaultItemIdentifiers($0).map(\.rawValue) } == SettingsView.sections(for: settingsModel).map(\.0)
+        && settingsModel.settingsSection == "Audio" && settingsToolbar?.selectedItemIdentifier?.rawValue == "Audio"
+        && settingsWindow.window.title == "Audio"
+    settingsWindow.select("Meetings")
+    settingsWindowPassed = settingsWindowPassed && settingsModel.settingsSection == "Audio"
+    settingsWindow.select(nil)
+    settingsWindowPassed = settingsWindowPassed && settingsModel.settingsSection == "Audio"
+    _ = settingsModel.beginShortcutEditing()
+    settingsWindow.select("Model")
+    settingsWindowPassed = settingsWindowPassed && settingsModel.settingsSection == "Audio" && !settingsModel.shortcutEditInSettingsWindow
+    settingsModel.endShortcutEditing()
+    settingsWindow.window.orderOut(nil)
     let fileTitles = { (menu: NSMenu) in menu.items.map { $0.isSeparatorItem ? "-" : $0.title } }
     let meetingMenuTitles = ["New Meeting…", "Pause Meeting", "Finish Meeting", "Discard Meeting…", "All Meetings"]
     let menuDelegate = AppDelegate()
@@ -1038,10 +1070,8 @@ func nativeChecks(to output: URL) throws {
     let hiddenRetention = fixture("ready")
     hiddenRetention.chooseMeetingRetention(.days30)
     let retentionModel = fixture("settings-meetings")
-    let retentionNavigation = AppNavigation()
-    _ = retentionNavigation.navigate(to: .settings, model: retentionModel, blocked: false, confirmPracticeExit: { false })
     retentionModel.settingsSection = "Meetings"
-    hostWindow(retentionModel, retentionNavigation)
+    hostSettings(retentionModel)
     let retentionShownUnchanged = retentionModel.meetingRetention == .untilDeleted && !retentionModel.meetingBackups
     let retentionNow = Date(timeIntervalSince1970: 1_800_000_000 + 27 * 86_400)
     let expiringCounts = [DocumentRetention.days30, .days90, .days365, .untilDeleted].map { retention in
@@ -1651,6 +1681,7 @@ func nativeChecks(to output: URL) throws {
         "meetingCopyNoticeOnlyToItsBoardPassed": meetingCopyNoticePassed,
         "meetingSearchSyntheticTiming": meetingSearchTiming,
         "meetingSettingsAndMenuHiddenByDefaultPassed": meetingSettingsHiddenPassed,
+        "settingsWindowPassed": settingsWindowPassed,
         "meetingMenuItemsFollowRefusalOrderPassed": meetingMenuStatesPassed,
         "meetingBackupsOffByDefaultSwitchReachesLaterFolderPassed": meetingBackupsSwitchPassed,
         "meetingBackupChoiceAppliedAtLaunchOnlyToExistingFolderPassed": meetingBackupLaunchPassed,
@@ -1695,7 +1726,7 @@ func nativeChecks(to output: URL) throws {
         "emptyDictionaryLeavesDictationUnchangedPassed": emptyDictionaryLeavesDictationUnchangedPassed,
         "dictionaryUnreadableLineShownPassed": dictionaryUnreadableLineShownPassed,
         "updatePreviewWithoutNetworkPassed": updatesPassed,
-        "allPassed": roundtrip && userCopyPreserved && oversizeRefused && axTimeoutsPassed && readinessPassed && previewPreferencesUnchanged && transitionsPassed && historyStorePassed && historyPolicyPassed && notesStorePassed && notesGuardsPassed && meetingsStorePassed && meetingPreviewPassed && meetingRefusesCapturePassed && meetingStartRefusalsPassed && meetingWordsHonest && meetingUnloadPassed && meetingsDefaultOffPassed && meetingUpkeepPassed && meetingsBackupChoicePassed && meetingsSpacePassed && meetingSettingsHiddenPassed && meetingMenuStatesPassed && meetingBackupsSwitchPassed && meetingBackupLaunchPassed && meetingRetentionChoicePassed && meetingFollowupsPassed && meetingRemindersPassed && meetingChecksReadNoAudioProcessListPassed && meetingIndicatorsPassed && dictionaryStorePassed && dictionaryProtectedPassed && dictionaryPreviewPassed && dictionaryRecoverySwitchPassed && dictionaryCopyOriginalPassed && dictionaryPracticeRestorePassed && emptyDictionaryLeavesDictationUnchangedPassed && dictionaryUnreadableLineShownPassed && updatesPassed,
+        "allPassed": roundtrip && userCopyPreserved && oversizeRefused && axTimeoutsPassed && readinessPassed && previewPreferencesUnchanged && transitionsPassed && historyStorePassed && historyPolicyPassed && notesStorePassed && notesGuardsPassed && meetingsStorePassed && meetingPreviewPassed && meetingRefusesCapturePassed && meetingStartRefusalsPassed && meetingWordsHonest && meetingUnloadPassed && meetingsDefaultOffPassed && meetingUpkeepPassed && meetingsBackupChoicePassed && meetingsSpacePassed && meetingSettingsHiddenPassed && settingsWindowPassed && meetingMenuStatesPassed && meetingBackupsSwitchPassed && meetingBackupLaunchPassed && meetingRetentionChoicePassed && meetingFollowupsPassed && meetingRemindersPassed && meetingChecksReadNoAudioProcessListPassed && meetingIndicatorsPassed && dictionaryStorePassed && dictionaryProtectedPassed && dictionaryPreviewPassed && dictionaryRecoverySwitchPassed && dictionaryCopyOriginalPassed && dictionaryPracticeRestorePassed && emptyDictionaryLeavesDictationUnchangedPassed && dictionaryUnreadableLineShownPassed && updatesPassed,
         "notTested": ["live note recording with a microphone", "note lock/sleep pause on a real Mac", "live history recording after real insertion", "physical custom shortcut events", "global paste shortcut", "live app insertion", "clipboard managers", "Universal Clipboard", "VoiceOver", "modal keyboard events", "login launch", "live dictation with dictionary entries in real apps", "dictionary editor, recovery switch, Dictation row, Practice and Notes controls with VoiceOver", "Time Machine inclusion on a real backup", "Spotlight exclusion of the Dictionary.noindex folder", "Time Machine exclusion and Spotlight exclusion of the Meetings.noindex folder", "Open dictionary navigation from the Dictation space in the running app"],
         "meetingsNotTested": ["a meeting started, paused, resumed, finished, continued or discarded from the Meetings space in the running app",
             "keyboard-only and VoiceOver passes over the library, setup and meeting screen, including rotors, Read latest and the Fixed tag's action",
@@ -1731,7 +1762,7 @@ func nativeChecks(to output: URL) throws {
             "the status menu during a meeting and while a reminder shows, with Control-F8 and VoiceOver, including the spelled-out time and the changing status item description",
             "Discard Meeting… from the status menu while another app is in front"]]
     try writeReport(report, to: output)
-    guard roundtrip && userCopyPreserved && oversizeRefused && axTimeoutsPassed && readinessPassed && previewPreferencesUnchanged && transitionsPassed && historyStorePassed && historyPolicyPassed && notesStorePassed && notesGuardsPassed && meetingsStorePassed && meetingPreviewPassed && meetingRefusesCapturePassed && meetingStartRefusalsPassed && meetingWordsHonest && meetingUnloadPassed && meetingsDefaultOffPassed && meetingUpkeepPassed && meetingsBackupChoicePassed && meetingsSpacePassed && meetingSettingsHiddenPassed && meetingMenuStatesPassed && meetingBackupsSwitchPassed && meetingBackupLaunchPassed && meetingRetentionChoicePassed && meetingFollowupsPassed && meetingRemindersPassed && meetingChecksReadNoAudioProcessListPassed && meetingIndicatorsPassed && dictionaryStorePassed && dictionaryProtectedPassed && dictionaryPreviewPassed && dictionaryRecoverySwitchPassed && dictionaryCopyOriginalPassed && dictionaryPracticeRestorePassed && emptyDictionaryLeavesDictationUnchangedPassed && dictionaryUnreadableLineShownPassed && updatesPassed else { throw CompatibilityPaste.Failure.writeFailed }
+    guard roundtrip && userCopyPreserved && oversizeRefused && axTimeoutsPassed && readinessPassed && previewPreferencesUnchanged && transitionsPassed && historyStorePassed && historyPolicyPassed && notesStorePassed && notesGuardsPassed && meetingsStorePassed && meetingPreviewPassed && meetingRefusesCapturePassed && meetingStartRefusalsPassed && meetingWordsHonest && meetingUnloadPassed && meetingsDefaultOffPassed && meetingUpkeepPassed && meetingsBackupChoicePassed && meetingsSpacePassed && meetingSettingsHiddenPassed && settingsWindowPassed && meetingMenuStatesPassed && meetingBackupsSwitchPassed && meetingBackupLaunchPassed && meetingRetentionChoicePassed && meetingFollowupsPassed && meetingRemindersPassed && meetingChecksReadNoAudioProcessListPassed && meetingIndicatorsPassed && dictionaryStorePassed && dictionaryProtectedPassed && dictionaryPreviewPassed && dictionaryRecoverySwitchPassed && dictionaryCopyOriginalPassed && dictionaryPracticeRestorePassed && emptyDictionaryLeavesDictationUnchangedPassed && dictionaryUnreadableLineShownPassed && updatesPassed else { throw CompatibilityPaste.Failure.writeFailed }
 }
 
 /// One element of the accessibility tree as VoiceOver receives it.

@@ -47,6 +47,8 @@ final class AppModel: ObservableObject {
     @Published var mode: ActivationMode { didSet { guard !previewMode else { return }; UserDefaults.standard.set(mode.rawValue, forKey: "activationMode") } }
     @Published private(set) var dictationShortcut: DictationShortcut
     @Published private(set) var editingShortcut = false
+    /// Which window's recorder sheet holds the edit, so the other window can wait and the right sheet is raised.
+    @Published private(set) var shortcutEditInSettingsWindow = false
     @Published private(set) var shortcutMessage = ""
     @Published var microphoneUID: String { didSet {
         guard !previewMode else { return }
@@ -204,6 +206,8 @@ final class AppModel: ObservableObject {
     private var pasteChosenForSession = false
     private var fromHoldShortcut = false
     private let previewMode: Bool
+    /// Synthetic previews and native checks: nothing may touch real preferences or files.
+    var isPreview: Bool { previewMode }
     private var historyStore: HistoryStore?
     private var historyTimer: Timer?
     private var notesStore: NotesStore?
@@ -396,16 +400,16 @@ final class AppModel: ObservableObject {
         shortcutAvailable = shortcut.register(dictationShortcut)
         shortcutRegistrationPending = false
     }
-    func beginShortcutEditing() -> Bool {
+    func beginShortcutEditing(inSettingsWindow: Bool = false) -> Bool {
         guard phase == .ready, !workerBusy, !editingShortcut else { return false }
-        editingShortcut = true; shortcutMessage = ""
+        editingShortcut = true; shortcutEditInSettingsWindow = inSettingsWindow; shortcutMessage = ""
         if !previewMode { shortcut.unregisterDictation() }
         gesture = ShortcutGesture(); shortcutActivationID = nil
         notify(); return true
     }
     func endShortcutEditing() {
         guard editingShortcut else { return }
-        editingShortcut = false; registerShortcut(); notify()
+        editingShortcut = false; shortcutEditInSettingsWindow = false; registerShortcut(); notify()
     }
     @discardableResult func chooseShortcut(_ candidate: DictationShortcut) -> Bool {
         guard phase == .ready, !workerBusy else {
@@ -1339,10 +1343,10 @@ final class AppModel: ObservableObject {
 
     /// Hourly, on an existing folder only. Open meetings are never expired, and the one shown, which may still be
     /// saving, is left alone.
-    func pruneMeetings() {
+    func pruneMeetings(alsoKeeping counted: UUID? = nil) {
         guard let meetingsBase else { return }
         let upkeep = MeetingUpkeep.prune(base: meetingsBase, retention: meetingRetention, excludedFromBackup: !meetingBackups, now: Date(),
-                                         keeping: Set([meetings.meeting?.id].compactMap { $0 }))
+                                         keeping: Set([meetings.meeting?.id, counted].compactMap { $0 }))
         savedMeetingCount = upkeep?.saved ?? 0; meetingsUnlistable = upkeep?.unlistable ?? false
         // The library drops what was deleted.
         if (upkeep?.pruned ?? 0) > 0 { loadMeetingLibrary() }
@@ -1398,13 +1402,17 @@ final class AppModel: ObservableObject {
         !meetingBackupMessage.isEmpty ? .unconfirmed : meetingBackups ? .included : meetingBackupsWereIncluded ? .excludedAfterIncluded : .excluded
     }
     /// Settings → Meetings' retention, set only by the user's choice there; expired meetings are deleted at once.
-    func chooseMeetingRetention(_ retention: DocumentRetention) {
+    /// `alsoKeeping` is the meeting that was shown when Settings counted, so a different meeting opened during the
+    /// count can't let pruning delete one the confirmation never counted.
+    func chooseMeetingRetention(_ retention: DocumentRetention, alsoKeeping counted: UUID? = nil) {
         guard showsMeetingsSpace, retention != meetingRetention else { return }
         meetingRetention = retention
         guard !previewMode else { return }
         UserDefaults.standard.set(retention.rawValue, forKey: "meetingRetention")
-        pruneMeetings()
+        pruneMeetings(alsoKeeping: counted)
     }
+    /// The meeting `meetingsExpiring` leaves out of its count.
+    var shownMeetingID: UUID? { meetings.meeting?.id }
     /// How many saved meetings `retention` would delete now, read from the folder off the main actor so a library
     /// not loaded yet never counts as empty. The shown meeting is kept, as pruning keeps it.
     func meetingsExpiring(under retention: DocumentRetention, now: Date = Date()) async -> Int {
@@ -1805,6 +1813,7 @@ final class AppModel: ObservableObject {
     func startNoteRecording(_ noteID: UUID) {
         guard !editingShortcut, !isRecordingNote, notes.contains(where: { $0.id == noteID }) else { return }
         guard !meetings.isOpen else { notesMessage = Self.meetingNoteRefusal; announce(notesMessage); return }
+        // The full refresh keeps the device list current, so an unplugged microphone is named before Record fails.
         refreshPermissions()
         guard canStart else {
             notesMessage = phase == .recovery ? "Review your pending dictation first." : modelBusy || workerBusy ? readinessWaitMessage
@@ -1825,13 +1834,14 @@ final class AppModel: ObservableObject {
                 try await speech.prepare(directory: await store.directory, manifest: manifest)
                 lastModelCheck = "passed"
                 try Task.checkCancellation(); guard session.isCurrent(id) else { throw CancellationError() }
-                try await speech.begin()
-                try Task.checkCancellation(); guard session.isCurrent(id) else { throw CancellationError() }
+                // The microphone starts before the decoder, as in dictation, so opening words wait in the ring.
                 let ring = try capture.start(deviceUID: microphoneUID, limits: .note)
                 let rate = capture.sampleRate
                 guard session.recording(id) else { capture.stop(); throw CancellationError() }
                 message = "Starting microphone…"; notify()
                 startNotePulse(ring: ring, sampleRate: rate, id: id)
+                try await speech.begin()
+                try Task.checkCancellation(); guard session.isCurrent(id) else { throw CancellationError() }
                 text = try await speech.consume(ring, sampleRate: rate) { confirmed, volatile in
                     Task { @MainActor [weak self] in self?.noteLiveUpdate(id: id, noteID: noteID, confirmed: confirmed, volatile: volatile) }
                 }

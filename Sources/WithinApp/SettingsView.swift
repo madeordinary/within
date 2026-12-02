@@ -74,6 +74,7 @@ struct ActivationControls: View {
 /// Shared by the Dictation page, setup and Settings so each entry point uses the same editing boundary.
 struct ShortcutControl: View {
     @ObservedObject var model: AppModel
+    @Environment(\.inSettingsWindow) private var inSettingsWindow
     var hero = false
     private var gestureHint: String {
         model.mode == .hold ? "Hold to talk. Release to finish." : "Press once to start, again to finish."
@@ -86,7 +87,7 @@ struct ShortcutControl: View {
                     HStack {
                         Text("Dictation shortcut").font(.headline)
                         Spacer()
-                        Button("Change…") { recordingShortcut = model.beginShortcutEditing() }
+                        Button("Change…") { recordingShortcut = model.beginShortcutEditing(inSettingsWindow: inSettingsWindow) }
                             .buttonStyle(.link).foregroundStyle(Palette.accent).accessibilityLabel("Change dictation shortcut")
                     }
                     ViewThatFits(in: .horizontal) {
@@ -106,7 +107,7 @@ struct ShortcutControl: View {
                     Text("Shortcut").font(.system(size: 13, weight: .medium))
                     Spacer(minLength: 8)
                     Keycaps(shortcut: model.dictationShortcut)
-                    Button("Change…") { recordingShortcut = model.beginShortcutEditing() }.quietAction()
+                    Button("Change…") { recordingShortcut = model.beginShortcutEditing(inSettingsWindow: inSettingsWindow) }.quietAction()
                         .accessibilityLabel("Change dictation shortcut")
                 }
             }
@@ -286,7 +287,7 @@ struct SettingsView: View {
         if showingMeetings, let history = shown.firstIndex(where: { $0.0 == "History" }) { shown.insert(("Meetings", "person.2.wave.2"), at: history + 1) }
         return shown
     }
-    /// The sections the sidebar lists for this model.
+    /// The panes the Settings window's toolbar lists for this model.
     static func sections(for model: AppModel) -> [(String, String)] {
         sections(showingDictionary: model.showsPersonalDictionary, showingMeetings: model.showsMeetingsSpace)
     }
@@ -305,7 +306,7 @@ struct SettingsView: View {
                         Toggle("Play start and stop sounds", isOn: $model.soundsEnabled).labelsHidden().toggleStyle(.switch)
                     }
                 }.withinSurface(padding: 16)
-                Text("Closing the window keeps Within available in the Dock and menu bar. Quit Within exits the app completely.")
+                Text("Closing Within’s windows keeps it available in the Dock and menu bar. Quit Within exits the app completely.")
                     .font(.system(size: 12)).foregroundStyle(Palette.secondary)
             case "Audio":
                 heading("Your microphone", detail: "Choose an input. Within never silently switches it during dictation.")
@@ -524,7 +525,7 @@ struct HelpView: View {
                     Button("Open dictionary", action: model.openDictionarySettings)
                 }
                 help("Check the selected microphone", icon: "mic", text: "If an input disappears, reconnect it or choose another in Settings → Audio. Within does not switch devices or restart capture silently.")
-                help("One window, fewer interruptions", icon: "macwindow", text: "Dictation, Notes, Settings and Help share this window’s sidebar. Command-comma opens Settings. Closing the window leaves Within in the Dock and menu bar; Quit Within exits completely and asks before discarding active or pending dictation.")
+                help("One window, fewer interruptions", icon: "macwindow", text: "Dictation, Notes and Help share this window’s sidebar. Settings opens in its own window from the sidebar, the Within menu or Command-comma. Closing the window leaves Within in the Dock and menu bar; Quit Within exits completely and asks before discarding active or pending dictation.")
                 help("Made to stay local", icon: "lock.shield", text: "The speech model is a separate, explicit download. Dictation itself runs on your Mac. No recordings are saved. Dictation history is kept only if you turn it on, only on this Mac, for as long as you choose. You choose when to check for and install app updates.")
             }.padding(.horizontal, 32).padding(.vertical, 30).frame(maxWidth: .infinity, alignment: .leading)
         }.frame(minWidth: 460, minHeight: 420).foregroundStyle(Palette.text).tint(Palette.accent)
@@ -590,7 +591,7 @@ struct UpdatesPanel: View {
 /// uses and the notice. Nothing here starts capture or asks macOS for a permission by itself.
 struct MeetingSettingsPage: View {
     /// A shorter retention that would delete saved meetings, waiting for the user's answer.
-    private struct PendingRetention { let retention: DocumentRetention; let count: Int }
+    private struct PendingRetention { let retention: DocumentRetention; let count: Int; let kept: UUID? }
     static let help = "Open Meetings and choose New meeting. Nothing listens until you confirm that everyone in the meeting knows it’s being transcribed and choose Start meeting. Your microphone is labelled You and, if you include it, Zoom’s sound is labelled Others; labels are sources, not people. Pause, a lock or sleep stops listening, and nothing resumes on its own. Dictation and note recording wait until you finish. The transcript and your notes are saved on this Mac as you go; audio is never kept. Export saves a Markdown copy only where you choose."
     static let reminders = "Zoom only for now. When a Zoom call starts using your microphone, Within shows a small reminder with Start notes. Nothing listens until you choose it. While this is on, Within checks every 2 seconds which apps are using a microphone; it reads no sound."
     static let remindersKept = "Snooze lasts an hour, and Dismiss lasts until that call ends. Both end if Within quits."
@@ -642,7 +643,7 @@ struct MeetingSettingsPage: View {
         .onDisappear { counting?.cancel() }
         .confirmationDialog(prompt, isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } })) {
             Button("Delete older meetings", role: .destructive) {
-                if let pending { model.chooseMeetingRetention(pending.retention) }
+                if let pending { model.chooseMeetingRetention(pending.retention, alsoKeeping: pending.kept) }
                 pending = nil
             }
             Button("Keep them", role: .cancel) { pending = nil }
@@ -669,10 +670,12 @@ struct MeetingSettingsPage: View {
     private func request(_ retention: DocumentRetention) {
         guard retention != model.meetingRetention else { return }
         counting?.cancel()
+        let kept = model.shownMeetingID
         counting = Task {
             let count = await model.meetingsExpiring(under: retention)
             guard !Task.isCancelled else { return }
-            if count > 0 { pending = PendingRetention(retention: retention, count: count) } else { model.chooseMeetingRetention(retention) }
+            if count > 0 { pending = PendingRetention(retention: retention, count: count, kept: kept) }
+            else { model.chooseMeetingRetention(retention, alsoKeeping: kept) }
         }
     }
 }

@@ -68,7 +68,7 @@ Don't see **Open Anyway**? Double-click Within again, then go straight back to P
 
 ## Using Within
 
-Within has one window with a sidebar: **Dictation** and **Notes**, then **Settings** and **Help**. Open Settings with **Command-comma**. Within also appears in the Dock, the Command-Tab switcher and the menu bar.
+Within's window has a sidebar with **Dictation**, **Notes** and **Help**. **Settings** opens in its own window from the sidebar or with **Command-comma**. Within also appears in the Dock, the Command-Tab switcher and the menu bar.
 
 - **Dictate into another app.** Click into a text field, then hold Control–Shift–Space (the default), speak and release. A small recording pill shows while you speak. It doesn't take focus from the app you're typing in. **Escape** cancels the dictation and discards it. A dictation can last up to five minutes.
 - **Choose how the shortcut works.** Choose **Change…** on the Dictation page, in setup or in Settings to record another combination or a single key: Left or Right Control, Right Option or Right Command. **Hold to talk** records while you hold the shortcut. **Press to start / stop** starts with one press and finishes with the next. Single keys need Accessibility access to work in other apps.

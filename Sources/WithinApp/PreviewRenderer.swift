@@ -20,7 +20,9 @@ func renderPreviews(to directory: URL) throws {
         window.orderOut(nil)
     }
     let shellSize = NSSize(width: 900, height: 700)
-    let dictionarySize = NSSize(width: 900, height: 1080)
+    // The Settings window's default content size; its toolbar is window chrome and isn't rendered.
+    let settingsSize = NSSize(width: 680, height: 620)
+    let settingsTall = NSSize(width: 680, height: 1080)
     let editorSize = NSSize(width: 486, height: 520)
     func shell(_ model: AppModel, _ page: AppPage, practice: Bool = false) -> AppWindowView {
         let navigation = AppNavigation()
@@ -63,7 +65,7 @@ func renderPreviews(to directory: URL) throws {
             case "dictionary", "dictionary-empty", "dictionary-unreadable", "dictionary-recording":
                 // Settings → Dictionary with the developer default on; "dictionary" is the section's own render.
                 model.settingsSection = "Dictionary"
-                try render(state == "dictionary" ? "within-settings-dictionary\(dark ? "-dark" : "")" : name, view: shell(model, .settings), size: dictionarySize, dark: dark)
+                try render(state == "dictionary" ? "within-settings-dictionary\(dark ? "-dark" : "")" : name, view: SettingsWindowView(model: model), size: settingsTall, dark: dark)
             case "recording": try render(name, view: PillView(model: model), size: NSSize(width: PillView.width, height: PillView.height), dark: dark)
             case "practice", "practice-empty", "practice-empty-toggle", "practice-dictionary": try render(name, view: shell(model, .home, practice: true), size: NSSize(width: 900, height: 900), dark: dark)
             case "notes", "notes-not-saved", "note-recording", "notes-empty", "notes-meeting": try render(name, view: shell(model, .notes), size: shellSize, dark: dark)
@@ -71,15 +73,15 @@ func renderPreviews(to directory: URL) throws {
                  "settings-privacy-saved-meetings-backups-off", "settings-privacy-saved-meetings-backup-failed":
                 // The developer preview's saved meetings while the space is hidden: the only meeting line in Settings.
                 model.settingsSection = "Privacy"
-                try render(name, view: shell(model, .settings), size: shellSize, dark: dark)
+                try render(name, view: SettingsWindowView(model: model), size: settingsSize, dark: dark)
             case "settings-meetings", "settings-meetings-backups", "settings-meetings-backups-off", "settings-meetings-reminders", "settings-meetings-reminders-unsupported":
                 model.settingsSection = "Meetings"
-                try render(name, view: shell(model, .settings), size: NSSize(width: 900, height: 1060), dark: dark)
+                try render(name, view: SettingsWindowView(model: model), size: NSSize(width: 680, height: 1060), dark: dark)
                 if state == "settings-meetings" {
                     // The copy the developer default adds to other pages.
                     for section in ["Audio", "Privacy"] {
                         model.settingsSection = section
-                        try render("within-settings-\(section.lowercased())-with-meetings\(dark ? "-dark" : "")", view: shell(model, .settings), size: shellSize, dark: dark)
+                        try render("within-settings-\(section.lowercased())-with-meetings\(dark ? "-dark" : "")", view: SettingsWindowView(model: model), size: settingsSize, dark: dark)
                     }
                     try render("within-help-with-meetings\(dark ? "-dark" : "")", view: shell(model, .help), size: NSSize(width: 900, height: 1000), dark: dark)
                 }
@@ -116,10 +118,10 @@ func renderPreviews(to directory: URL) throws {
             }
             if state == "update-available" {
                 model.settingsSection = "About"
-                try render("within-settings-about-update\(dark ? "-dark" : "")", view: shell(model, .settings), size: NSSize(width: 900, height: 900), dark: dark)
+                try render("within-settings-about-update\(dark ? "-dark" : "")", view: SettingsWindowView(model: model), size: NSSize(width: 680, height: 900), dark: dark)
                 let withDictionary = AppModel(manifest: manifest, base: directory.appendingPathComponent("unused"), preview: true)
                 withDictionary.configurePreview(state); withDictionary.previewDictionary(.missing); withDictionary.settingsSection = "About"
-                try render("within-settings-about-update-with-dictionary\(dark ? "-dark" : "")", view: shell(withDictionary, .settings), size: NSSize(width: 900, height: 900), dark: dark)
+                try render("within-settings-about-update-with-dictionary\(dark ? "-dark" : "")", view: SettingsWindowView(model: withDictionary), size: NSSize(width: 680, height: 900), dark: dark)
             }
             if state == "dictionary" {
                 let suffix = dark ? "-dark" : ""
@@ -137,18 +139,18 @@ func renderPreviews(to directory: URL) throws {
                 // The copy the developer default adds to other pages.
                 for section in ["Privacy", "About"] {
                     model.settingsSection = section
-                    try render("within-settings-\(section.lowercased())-with-dictionary\(dark ? "-dark" : "")", view: shell(model, .settings), size: shellSize, dark: dark)
+                    try render("within-settings-\(section.lowercased())-with-dictionary\(dark ? "-dark" : "")", view: SettingsWindowView(model: model), size: settingsSize, dark: dark)
                 }
                 try render("within-help-with-dictionary\(dark ? "-dark" : "")", view: shell(model, .help), size: NSSize(width: 900, height: 900), dark: dark)
             }
             if state == "history" {
                 model.settingsSection = "History"
-                try render("within-settings-history\(dark ? "-dark" : "")", view: shell(model, .settings), size: shellSize, dark: dark)
+                try render("within-settings-history\(dark ? "-dark" : "")", view: SettingsWindowView(model: model), size: settingsSize, dark: dark)
             }
             if state == "ready" {
                 for section in ["General", "Audio", "Privacy", "Model", "About"] {
                     model.settingsSection = section
-                    try render("within-settings-\(section.lowercased())\(dark ? "-dark" : "")", view: shell(model, .settings), size: shellSize, dark: dark)
+                    try render("within-settings-\(section.lowercased())\(dark ? "-dark" : "")", view: SettingsWindowView(model: model), size: settingsSize, dark: dark)
                 }
                 try render("within-help\(dark ? "-dark" : "")", view: shell(model, .help), size: shellSize, dark: dark)
                 try render("within-welcome\(dark ? "-dark" : "")", view: SetupView(model: model, step: .constant(0)), size: NSSize(width: 540, height: 650), dark: dark)

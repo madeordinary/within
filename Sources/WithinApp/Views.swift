@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import WithinCore
 
-enum AppPage { case home, notes, meetings, settings, help, setup, recovery }
+enum AppPage { case home, notes, meetings, help, setup, recovery }
 
 /// Presentation state is transient; navigating never starts capture or clears words.
 @MainActor
@@ -49,7 +49,7 @@ struct AppWindowView: View {
     var togglePractice: (Bool) -> Void
     /// Sidebar choices route through the app delegate so dialog, shortcut-editing and practice-exit guards apply.
     var navigate: (AppPage) -> Void = { _ in }
-    var openSettings: (String) -> Void = { _ in }
+    var openSettings: (String?) -> Void = { _ in }
     var body: some View {
         Group {
             if navigation.page == .setup {
@@ -74,7 +74,6 @@ struct AppWindowView: View {
             MainView(model: model, practiceExpanded: navigation.practiceExpanded, togglePractice: togglePractice, showMeeting: { navigate(.meetings) })
         case .notes: NotesView(model: model)
         case .meetings: MeetingsView(model: model, meetings: model.meetings)
-        case .settings: SettingsView(model: model)
         case .help: HelpView(model: model)
         case .recovery: RecoveryView(model: model)
         }
@@ -86,7 +85,7 @@ struct SidebarView: View {
     @ObservedObject var model: AppModel
     let page: AppPage
     var navigate: (AppPage) -> Void
-    var openSettings: (String) -> Void
+    var openSettings: (String?) -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Brand(compact: true).padding(.horizontal, 10).padding(.top, 46).padding(.bottom, 22)
@@ -100,14 +99,8 @@ struct SidebarView: View {
                 item("Words to review", icon: "text.bubble", selected: page == .recovery, emphasized: true) { navigate(.recovery) }
             }
             Spacer(minLength: 24)
-            // The open section carries the highlight; the Settings row stays bold without a second fill.
-            item("Settings", icon: "gearshape", selected: page == .settings, filled: false) { navigate(.settings) }
-            if page == .settings {
-                ForEach(SettingsView.sections(for: model), id: \.0) { name, icon in
-                    item(name, icon: icon, selected: model.settingsSection == name, indent: true,
-                         attention: name == "Dictionary" && model.dictionaryAttentionLine != nil) { openSettings(name) }
-                }
-            }
+            // Settings opens its own window, so this row never expands, moves or stays selected.
+            item("Settings", icon: "gearshape", selected: false, attention: model.dictionaryAttentionLine != nil) { openSettings(nil) }
             item("Help", icon: "questionmark.circle", selected: page == .help) { navigate(.help) }
         }.padding(.horizontal, 10).padding(.bottom, 14).frame(width: 196)
     }
@@ -450,14 +443,15 @@ struct SetupView: View {
     @Binding var step: Int
     @State private var pendingHistoryChoice: HistoryRetention?
     @State private var pendingHistoryRemoval = 0
-    @State private var weeklyUpdateChecks: Bool?
     private let steps = ["Welcome", "Microphone", "Local speech", "Shortcut", "Choices"]
     private var lastStep: Int { steps.count - 1 }
     /// Shows Off until the person picks a period. Finishing setup never writes a history choice: picking one
     /// applies it at once, as in Settings, so an untouched setup leaves an unset or earlier choice as it was.
     private var chosenHistory: HistoryRetention { model.historyRetention ?? .off }
-    private var chosenUpdates: Bool { weeklyUpdateChecks ?? model.automaticUpdateChecks ?? false }
-    private func saveChoices() { model.setAutomaticUpdateChecks(chosenUpdates) }
+    private var chosenUpdates: Bool { model.automaticUpdateChecks ?? false }
+    /// The update choice applies when tapped, as history does, so a later change in Settings is never written over.
+    /// Finishing only records Off when nothing was ever chosen.
+    private func saveChoices() { if model.automaticUpdateChecks == nil { model.setAutomaticUpdateChecks(false) } }
     private var canContinue: Bool {
         if step == 1 { return model.microphoneAllowed && model.selectedInputAvailable }
         if step == 2 { return model.modelVerified && !model.modelBusy }
@@ -535,7 +529,7 @@ struct SetupView: View {
                             HStack(spacing: 8) {
                                 ForEach([(false, "Only when I ask"), (true, "Weekly")], id: \.0) { value, label in
                                     let selected = chosenUpdates == value
-                                    Button { weeklyUpdateChecks = value } label: {
+                                    Button { model.setAutomaticUpdateChecks(value) } label: {
                                         Text(label).font(.system(size: 12, weight: selected ? .semibold : .regular))
                                             .padding(.horizontal, 12).padding(.vertical, 7)
                                             .foregroundStyle(selected ? Palette.canvas : Palette.text)

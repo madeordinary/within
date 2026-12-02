@@ -34,6 +34,7 @@ Sources/WithinApp/DictionaryView.swift
 Sources/WithinApp/HistoryStore.swift
 Sources/WithinApp/HistoryView.swift
 Sources/WithinApp/SettingsView.swift
+Sources/WithinApp/SettingsWindow.swift
 Sources/WithinApp/CaptureEngine.swift
 Sources/WithinApp/CompatibilityPaste.swift
 Sources/WithinApp/LocalSpeech.swift

@@ -8,6 +8,7 @@ import Carbon
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation, NSMenuDelegate {
     private var model: AppModel!
     private var mainWindow: NSWindow?
+    private var settingsController: SettingsWindowController?
     private let navigation = AppNavigation()
     private var deferredRecovery = false
     private var pill: NSPanel?
@@ -345,6 +346,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// The app menu enables its items itself; its Quit says what is happening while the meeting saves.
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if let selector = menuItem.action, let action = Self.meetingActions[selector], let model {
+            // All Meetings changes the main window's page, so it waits while Settings is in front.
+            if action == .allMeetings && settingsInFront { return false }
             let state = Self.meetingMenuState(action, model: model, page: navigation.page)
             menuItem.title = state.title; menuItem.toolTip = state.reason
             return state.enabled
@@ -364,7 +367,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     private func present(_ window: NSWindow?) {
         model.refreshPermissions()
-        let destination = NSApp.modalWindow ?? Self.presentationWindow(requested: window, windows: NSApp.orderedWindows)
+        // A minimized window isn't in the ordered list, but its sheet must still come forward.
+        let ordered = NSApp.orderedWindows
+        let windows = ordered + [mainWindow, settingsController?.window].compactMap { $0 }.filter { !ordered.contains($0) }
+        let destination = NSApp.modalWindow ?? Self.presentationWindow(requested: window, windows: windows)
         let parent = destination?.sheetParent ?? destination
         if parent?.isMiniaturized == true { parent?.deminiaturize(nil) }
         NSApp.activate(ignoringOtherApps: true)
@@ -374,7 +380,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// Reopening the app must not put Home in front of an unfinished sheet.
     /// In particular, shortcut editing intentionally pauses every dictation path.
     static func presentationWindow(requested: NSWindow?, windows: [NSWindow]) -> NSWindow? {
-        guard let owner = windows.first(where: { $0.attachedSheet != nil }) else { return requested }
+        // The requested window's own sheet comes first; otherwise the frontmost window that has one.
+        let owner = requested?.attachedSheet != nil ? requested : windows.first(where: { $0.attachedSheet != nil })
+        guard let owner else { return requested }
         var destination = owner
         while let sheet = destination.attachedSheet { destination = sheet }
         return destination
@@ -389,7 +397,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                     self?.navigate(to: .home, practice: expanded)
                 }, navigate: { [weak self] page in
                     self?.navigate(to: page)
-                }, openSettings: { [weak self] section in
+                }, openSettings: { [weak self] (section: String?) in
                     self?.showSettingsWindow(section: section)
                 }))
             // The sidebar runs under a transparent title bar; the window title stays for accessibility and Mission Control.
@@ -399,14 +407,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             mainWindow = window
         }
     }
+    /// Settings has its own window. Opening it never changes the main window's page, practice or note.
     private func showSettingsWindow(section: String? = nil) {
-        if navigate(to: .settings), let section { model.settingsSection = section }
+        guard model != nil else { return }
+        // Editing a shortcut pauses every dictation path; its sheet comes forward instead.
+        // The recorder sheet belongs to whichever window started the edit; raise that one.
+        guard !model.editingShortcut else { present(model.shortcutEditInSettingsWindow ? settingsController?.window : mainWindow); return }
+        if settingsController == nil { settingsController = SettingsWindowController(model: model, delegate: self) }
+        // An open sheet or alert keeps its pane, so a deep link can't discard an unfinished edit.
+        if !navigationBlocked { settingsController?.select(section) }
+        present(settingsController?.window)
     }
     private func showHelpWindow() { navigate(to: .help) }
     private func showSetupWindow() { navigate(to: .setup) }
     private func showPracticeWindow() { navigate(to: .home, practice: true) }
 
-    private var navigationBlocked: Bool { NSApp.modalWindow != nil || mainWindow?.attachedSheet != nil }
+    /// A sheet on either window, or an alert, holds navigation, so pending words wait for it instead of hiding behind it.
+    private var navigationBlocked: Bool {
+        NSApp.modalWindow != nil || mainWindow?.attachedSheet != nil || settingsController?.window.attachedSheet != nil
+    }
     static func practiceIsActive(navigation: AppNavigation, windowIsKey: Bool, appIsActive: Bool, hasDialog: Bool) -> Bool {
         navigation.showsPractice && windowIsKey && appIsActive && !hasDialog
     }
@@ -424,7 +443,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     private func updateWindowChrome() {
         mainWindow?.title = Self.windowTitle(navigation.page)
-        newMeetingItem?.keyEquivalent = navigation.page == .meetings ? "n" : ""
+        // Command-N follows the Meetings page only while the main window, not Settings, is in front.
+        newMeetingItem?.keyEquivalent = navigation.page == .meetings && !settingsInFront ? "n" : ""
     }
     /// A meeting's own title never reaches the window title, which Mission Control and screen sharing show.
     static func windowTitle(_ page: AppPage) -> String {
@@ -432,11 +452,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case .home: return "Within"
         case .notes: return "Notes · Within"
         case .meetings: return "Meetings · Within"
-        case .settings: return "Settings · Within"
         case .help: return "Help · Within"
         case .setup: return "Set Up Within"
         case .recovery: return "Your words · Within"
         }
+    }
+    func windowDidBecomeKey(_ notification: Notification) { updateWindowChrome() }
+    func windowDidResignKey(_ notification: Notification) { updateWindowChrome() }
+    /// Settings, or one of its sheets, is the key window.
+    private var settingsInFront: Bool {
+        guard let settings = settingsController?.window, let key = NSApp.keyWindow else { return false }
+        return key === settings || key.sheetParent === settings
     }
     func windowDidEndSheet(_ notification: Notification) {
         DispatchQueue.main.async { [weak self] in self?.presentDeferredRecovery() }
@@ -604,7 +630,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return
         }
         guard startSheet == nil else { return }
-        guard let mainWindow, mainWindow.attachedSheet == nil, NSApp.modalWindow == nil else {
+        guard let mainWindow, !navigationBlocked else {
             NSSound.beep(); model.meetingStartSheetUnavailable(); return
         }
         let controller = NSHostingController(rootView: MeetingStartSheet(model: model, watcher: model.meetingWatcher, meetings: model.meetings))
