@@ -4,10 +4,12 @@ import WithinAudioBuffer
 public final class AudioRing: @unchecked Sendable {
     private let storage: OpaquePointer
     public let capacity: Int
-    public init(capacity: Int, sampleLimit: UInt64) {
+    /// `sampleRate`, when given, sizes the speech gate's audible windows to 10 ms, so the measure doesn't depend on rate.
+    public init(capacity: Int, sampleLimit: UInt64, sampleRate: Double? = nil) {
         precondition(capacity > 0 && sampleLimit > 0)
         guard let pointer = within_ring_create(capacity, sampleLimit) else { preconditionFailure("Audio buffer allocation failed") }
         storage = pointer; self.capacity = capacity
+        if let sampleRate, sampleRate >= 100 { within_ring_set_audible_window(pointer, Int(sampleRate / 100)) }
     }
     deinit { within_ring_destroy(storage) }
     @discardableResult public func push(_ samples: UnsafePointer<Float>, count: Int) -> Int {
@@ -27,4 +29,11 @@ public final class AudioRing: @unchecked Sendable {
     public var pending: Int { within_ring_pending(storage) }
     public var level: Float { within_ring_level(storage) }
     public var meanEnergy: Double { within_ring_mean_energy(storage) }
+    /// Samples in audible fixed windows (about -60 dBFS RMS or louder), whatever the callback size.
+    public var audibleSamples: UInt64 { within_ring_active_count(storage) }
+    /// Whether the capture held any speech-level sound: enough overall energy, or at least 0.2 s of audible
+    /// windows, so a short quiet phrase in a long recording isn't discarded as silence while a few clicks are.
+    public func heardSound(sampleRate: Double) -> Bool {
+        meanEnergy >= 0.0000002 || Double(audibleSamples) >= sampleRate * 0.2
+    }
 }

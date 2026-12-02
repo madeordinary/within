@@ -40,12 +40,20 @@ public enum IntegrityError: Error, Equatable { case invalidManifest, missing, un
 /// A short-lived proof for resident models, never a persisted trust decision.
 public struct ModelVerificationCache {
     public static let maximumAge: Duration = .seconds(300)
+    /// An idle refresh starts this long before the proof expires, so a dictation start rarely finds it stale and
+    /// pays for hashing every model file itself.
+    public static let refreshMargin: Duration = .seconds(90)
     private var manifest: ModelManifest?
     private var snapshot: ModelFileSnapshot?
     private var verifiedAt: ContinuousClock.Instant?
     public init() {}
     public mutating func invalidate() { manifest = nil; snapshot = nil; verifiedAt = nil }
 
+    /// True once a proof is old enough to refresh. Without a proof the next start hashes anyway.
+    public func needsRefresh(now: ContinuousClock.Instant = .now) -> Bool {
+        guard let verifiedAt, now >= verifiedAt else { return false }
+        return verifiedAt.duration(to: now) >= Self.maximumAge - Self.refreshMargin
+    }
     /// Returns true when full hashing ran. Metadata is inspected even on a cache hit.
     @discardableResult public mutating func verify(_ proposedManifest: ModelManifest, at root: URL,
         force: Bool = false, now: ContinuousClock.Instant = .now) throws -> Bool {

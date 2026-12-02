@@ -111,6 +111,42 @@ final class WorkflowTests: XCTestCase {
         ring.close()
         XCTAssertEqual(ring.status, 3)
     }
+    func testShortQuietPhraseInALongCaptureCountsAsSoundButClicksDoNot() {
+        // A minute at 48 kHz in 100 ms callbacks, as a slow input device might deliver it.
+        let rate = 48_000.0, block = 4800
+        func capture(_ fill: (Int) -> Float) -> AudioRing {
+            let ring = AudioRing(capacity: 2_880_000, sampleLimit: 2_880_000, sampleRate: rate)
+            var samples = [Float](repeating: 0, count: block)
+            for start in stride(from: 0, to: 2_880_000, by: block) {
+                for i in 0..<block { samples[i] = fill(start + i) }
+                samples.withUnsafeBufferPointer { _ = ring.push($0.baseAddress!, count: block) }
+            }
+            return ring
+        }
+        // 0.3 s at about -47 dBFS in a minute at about -80 dBFS.
+        let phrase = capture { $0 < 14_400 ? 0.0045 : 0.0001 }
+        XCTAssertLessThan(phrase.meanEnergy, 0.0000002, "the old whole-session gate would have discarded this")
+        XCTAssertTrue(phrase.heardSound(sampleRate: rate))
+        XCTAssertFalse(capture { _ in 0.0001 }.heardSound(sampleRate: rate))
+        // Two loud clicks in otherwise silent callbacks light two 10 ms windows, not 200 ms.
+        let clicks = capture { $0 == 100 || $0 == 24_100 ? 0.1 : 0 }
+        XCTAssertEqual(clicks.audibleSamples, 960)
+        XCTAssertFalse(clicks.heardSound(sampleRate: rate))
+        // A 0.1 s burst is still too short to count as speech.
+        XCTAssertFalse(capture { $0 < 4800 ? 0.0045 : 0.0001 }.heardSound(sampleRate: rate))
+    }
+    func testClicksStraddlingWindowsAtALowRateStillDoNotCountAsSpeech() {
+        // At 8 kHz, two 2-sample clicks each straddling a window boundary light four 10 ms windows: 40 ms.
+        let rate = 8000.0
+        let ring = AudioRing(capacity: 480_000, sampleLimit: 480_000, sampleRate: rate)
+        var samples = [Float](repeating: 0, count: 800)
+        for start in stride(from: 0, to: 480_000, by: 800) {
+            for i in 0..<800 { let n = start + i; samples[i] = [79, 80, 240_079, 240_080].contains(n) ? 0.1 : 0 }
+            samples.withUnsafeBufferPointer { _ = ring.push($0.baseAddress!, count: 800) }
+        }
+        XCTAssertEqual(ring.audibleSamples, 320)
+        XCTAssertFalse(ring.heardSound(sampleRate: rate))
+    }
     func testClosedRingRejectsNewAudio() {
         let ring = AudioRing(capacity: 8, sampleLimit: 20)
         ring.close()

@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreML
 import FluidAudio
 import WithinCore
 
@@ -26,7 +27,35 @@ actor LocalSpeech {
     private var startingSession = false
     private var integrityFailureHandler: (@Sendable () async -> Void)?
 
-    init() { ModelHub.offlineMode = true }
+    /// Where the TDT model parts run. Developer benchmarks compare placements; the product uses `.shipping`.
+    struct Placement: Equatable, Sendable {
+        var decoder: MLComputeUnits
+        var encoder: MLComputeUnits
+        static let shipping = Placement(decoder: .cpuAndNeuralEngine, encoder: .cpuAndNeuralEngine)
+        /// The effective placement, as `decoder-encoder`, for benchmark reports.
+        var label: String {
+            func name(_ units: MLComputeUnits) -> String { units == .cpuOnly ? "cpu" : units == .cpuAndGPU ? "gpu" : units == .cpuAndNeuralEngine ? "ane" : "all" }
+            return "\(name(decoder))-\(name(encoder))"
+        }
+        /// Developer benchmarks only: `WITHIN_SPEECH_PLACEMENT=decoder-encoder`, each `ane`, `cpu` or `gpu`.
+        static func benchmark(_ value: String?) -> Placement? {
+            guard let value else { return nil }
+            let units: [String: MLComputeUnits] = ["ane": .cpuAndNeuralEngine, "cpu": .cpuOnly, "gpu": .cpuAndGPU]
+            let parts = value.split(separator: "-", omittingEmptySubsequences: false).map(String.init)
+            guard parts.count == 2, let decoder = units[parts[0]], let encoder = units[parts[1]] else { return nil }
+            return Placement(decoder: decoder, encoder: encoder)
+        }
+    }
+    private let placement: Placement
+
+    init(placement: Placement = .shipping) { ModelHub.offlineMode = true; self.placement = placement }
+
+    private func loadModels(from directory: URL) throws -> AsrModels {
+        let configuration = AsrModels.defaultConfiguration()
+        configuration.computeUnits = placement.decoder
+        return try AsrModels.loadLocal(from: directory, version: .v3, configuration: configuration,
+                                       encoderPrecision: .int8V2, encoderComputeUnits: placement.encoder)
+    }
 
     func setIntegrityFailureHandler(_ handler: @escaping @Sendable () async -> Void) {
         integrityFailureHandler = handler
@@ -40,7 +69,7 @@ actor LocalSpeech {
             if models == nil || loadedDirectory != directory || loadedManifest != manifest {
                 try Task.checkCancellation()
                 dedicatedModels = nil
-                models = try AsrModels.loadLocal(from: directory, version: .v3, encoderPrecision: .int8V2)
+                models = try loadModels(from: directory)
                 loadedDirectory = directory; loadedManifest = manifest
             }
             try Task.checkCancellation()
@@ -52,16 +81,25 @@ actor LocalSpeech {
         }
     }
 
+    /// Checks twice a minute and rehashes an aging proof while idle, well before it expires, so a dictation start
+    /// rarely finds it stale. The hash runs on this actor, as before: nothing can start mid-check, and a start
+    /// that arrives during one waits for it. A proof that expired during speech (a long meeting) is rehashed by the
+    /// next start.
     private func scheduleVerification() {
         guard verificationTask == nil else { return }
         verificationTask = Task { [weak self] in
             while !Task.isCancelled {
-                do { try await Task.sleep(for: ModelVerificationCache.maximumAge) } catch { return }
+                do { try await Task.sleep(for: .seconds(30)) } catch { return }
                 guard let self else { return }
-                await self.reverifyIfIdle()
+                await self.refreshIfDue()
             }
         }
     }
+    private func refreshIfDue() async {
+        guard verification.needsRefresh() else { return }
+        await reverifyIfIdle()
+    }
+    /// A forced, on-actor check while idle. The periodic refresh and the integrity fixture use it.
     private func reverifyIfIdle() async {
         guard stream == nil, namedStreams.isEmpty, !startingSession, models != nil,
               let directory = loadedDirectory, let manifest = loadedManifest else { return }
@@ -99,8 +137,9 @@ actor LocalSpeech {
         do {
             while ring.status == 0 || ring.pending > 0 {
                 try Task.checkCancellation()
-                let samples = ring.drain(upTo: max(1, Int(sampleRate / 10)))
-                if samples.isEmpty { try await Task.sleep(for: .milliseconds(15)); continue }
+                // Nothing is allocated for an empty read; the short wait keeps the release tail prompt.
+                let samples = ring.pending > 0 ? ring.drain(upTo: max(1, Int(sampleRate / 10))) : []
+                if samples.isEmpty { try await Task.sleep(for: .milliseconds(5)); continue }
                 guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)) else { throw SpeechFailure.format }
                 buffer.frameLength = AVAudioFrameCount(samples.count)
                 samples.withUnsafeBufferPointer { input in
@@ -119,7 +158,7 @@ actor LocalSpeech {
             await stream.cleanup()
             self.stream = nil
             try Task.checkCancellation()
-            return ring.meanEnergy < 0.0000002 ? "" : TranscriptFormatting.clean(text)
+            return ring.heardSound(sampleRate: sampleRate) ? TranscriptFormatting.clean(text) : ""
         } catch {
             let canceled = error is CancellationError || Task.isCancelled
             let confirmed = await stream.confirmedTranscript
@@ -151,7 +190,7 @@ actor LocalSpeech {
         let generation = streamGeneration
         var sessionModels = models
         if dedicated {
-            let copy = try dedicatedModels ?? AsrModels.loadLocal(from: directory, version: .v3, encoderPrecision: .int8V2)
+            let copy = try dedicatedModels ?? loadModels(from: directory)
             if dedicatedModels == nil { dedicatedModels = copy; dedicatedModelLoads += 1 }
             sessionModels = copy
         }
@@ -194,11 +233,12 @@ actor LocalSpeech {
             guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false) else { throw SpeechFailure.format }
             while ring.status == 0 || ring.pending > 0 {
                 try Task.checkCancellation()
-                let samples = ring.drain(upTo: max(1, Int(sampleRate / 10)))
+                // Nothing is allocated for an empty read; the short wait keeps the release tail prompt.
+                let samples = ring.pending > 0 ? ring.drain(upTo: max(1, Int(sampleRate / 10))) : []
                 if samples.isEmpty {
                     // A source may send nothing in silence, so audio appended since the last report is still reported.
                     if appended > 0 { await reportIfDue() }
-                    try await Task.sleep(for: .milliseconds(15)); continue
+                    try await Task.sleep(for: .milliseconds(5)); continue
                 }
                 guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)) else { throw SpeechFailure.format }
                 buffer.frameLength = AVAudioFrameCount(samples.count)

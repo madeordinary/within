@@ -51,6 +51,18 @@ final class IntegrityTests: XCTestCase {
         cache.invalidate()
         XCTAssertTrue(try cache.verify(manifest, at: root, now: now.advanced(by: .seconds(302))))
     }
+    func testRefreshIsDueBeforeExpiry() throws {
+        let root = try fixture(); let manifest = try manifest(); let now = ContinuousClock.now
+        var cache = ModelVerificationCache()
+        XCTAssertFalse(cache.needsRefresh(now: now))
+        try cache.verify(manifest, at: root, now: now)
+        XCTAssertFalse(cache.needsRefresh(now: now.advanced(by: .seconds(209))))
+        XCTAssertTrue(cache.needsRefresh(now: now.advanced(by: .seconds(210))))
+        // A forced refresh at 240 s restarts the clock, so a start at 301 s doesn't hash again.
+        XCTAssertTrue(try cache.verify(manifest, at: root, force: true, now: now.advanced(by: .seconds(240))))
+        XCTAssertFalse(cache.needsRefresh(now: now.advanced(by: .seconds(300))))
+        XCTAssertFalse(try cache.verify(manifest, at: root, now: now.advanced(by: .seconds(301))))
+    }
     func testSameSizeMutationWithRestoredModificationDateIsRejectedAndClearsProof() throws {
         let root = try fixture(); let manifest = try manifest()
         let file = root.appendingPathComponent("model/data.bin")

@@ -15,6 +15,7 @@ final class ShortcutManager {
     private var modifierGlobalMonitor: Any?
     private var modifierLocalMonitor: Any?
     private var modifierTimer: Timer?
+    private var armTimer: Timer?
     private var modifierGesture = ModifierShortcutGesture()
     private var modifierPressed = false
     private var modifierPressedAt: TimeInterval = 0
@@ -52,7 +53,7 @@ final class ShortcutManager {
         if let modifierGlobalMonitor { NSEvent.removeMonitor(modifierGlobalMonitor) }
         if let modifierLocalMonitor { NSEvent.removeMonitor(modifierLocalMonitor) }
         modifierGlobalMonitor = nil; modifierLocalMonitor = nil
-        modifierTimer?.invalidate(); modifierTimer = nil
+        stopModifierTimers()
         modifierGesture = ModifierShortcutGesture(); modifierPressed = false; missingReleaseSince = nil
     }
     func register(_ binding: DictationShortcut) -> Bool {
@@ -99,7 +100,7 @@ final class ShortcutManager {
         return eventFlags & mask != 0
     }
     private func armModifierTimer(_ binding: DictationShortcut) {
-        modifierTimer?.invalidate()
+        stopModifierTimers()
         // Only polls during the selected key press. No idle keyboard polling.
         let generation = registrationID
         let timer = Timer(timeInterval: modifierMode == .hold ? 0.03 : 0.05, repeats: true) { [weak self] _ in
@@ -108,6 +109,20 @@ final class ShortcutManager {
             }
         }
         modifierTimer = timer; RunLoop.main.add(timer, forMode: .common)
+        // One extra check just after the guard ends, so a hold starts at about 180 ms rather than on the next poll.
+        // The 2 ms margin keeps a slightly early wall-clock fire from missing the guard.
+        guard modifierGesture.isArmed else { return }
+        let remaining = max(0, modifierPressedAt + modifierArmDelay - ProcessInfo.processInfo.systemUptime) + 0.002
+        let deadline = Timer(fire: Date().addingTimeInterval(remaining), interval: 0, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                if self?.registrationID == generation { self?.pollModifier(binding) }
+            }
+        }
+        armTimer = deadline; RunLoop.main.add(deadline, forMode: .common)
+    }
+    private func stopModifierTimers() {
+        modifierTimer?.invalidate(); modifierTimer = nil
+        armTimer?.invalidate(); armTimer = nil
     }
     private func handleModifier(_ event: NSEvent, binding: DictationShortcut) {
         guard !IsSecureEventInputEnabled() else { resetModifier(); return }
@@ -133,7 +148,7 @@ final class ShortcutManager {
             modifierGesture.down(isAlone: modifierIsAlone(binding) && noOtherKey)
             armModifierTimer(binding)
         } else if !down && modifierPressed {
-            modifierPressed = false; modifierTimer?.invalidate(); modifierTimer = nil
+            modifierPressed = false; stopModifierTimers()
             // If the main thread was busy, a long press is still not a toggle tap.
             if modifierGesture.isArmed && event.timestamp - modifierPressedAt >= modifierArmDelay {
                 _ = modifierGesture.activateIfStillHeld()
@@ -150,7 +165,7 @@ final class ShortcutManager {
                 if missingReleaseSince == nil { missingReleaseSince = ProcessInfo.processInfo.systemUptime }
                 if ProcessInfo.processInfo.systemUptime - missingReleaseSince! < 0.3 { return }
             }
-            modifierPressed = false; modifierTimer?.invalidate(); modifierTimer = nil
+            modifierPressed = false; stopModifierTimers()
             // A missed release can stop a hold, but cannot start a new toggle recording.
             emit(modifierGesture.up(observed: false))
         } else if !modifierIsAlone(binding) {
@@ -160,7 +175,7 @@ final class ShortcutManager {
         }
     }
     private func resetModifier() {
-        modifierTimer?.invalidate(); modifierTimer = nil
+        stopModifierTimers()
         emit(modifierGesture.interrupt()); modifierGesture = ModifierShortcutGesture(); modifierPressed = false
     }
     private func emit(_ action: ModifierShortcutAction?) {

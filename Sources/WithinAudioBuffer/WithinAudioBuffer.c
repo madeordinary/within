@@ -11,6 +11,10 @@ struct WithinRing {
     _Atomic int status, writers;
     _Atomic float level;
     _Atomic double sum_squares;
+    _Atomic uint64_t active;
+    // Producer-only: the fixed window being measured for the speech gate.
+    double window_energy;
+    size_t window_fill, window_size;
 };
 WithinRing *within_ring_create(size_t capacity, uint64_t max_samples) {
     if (!capacity || !max_samples) return NULL;
@@ -18,7 +22,7 @@ WithinRing *within_ring_create(size_t capacity, uint64_t max_samples) {
     if (!r) return NULL;
     r->samples = calloc(capacity, sizeof(float));
     if (!r->samples) { free(r); return NULL; }
-    r->capacity = capacity; r->limit = max_samples;
+    r->capacity = capacity; r->limit = max_samples; r->window_size = 512;
     return r;
 }
 void within_ring_destroy(WithinRing *r) {
@@ -27,6 +31,10 @@ void within_ring_destroy(WithinRing *r) {
     for (size_t i = 0; i < r->capacity; i++) p[i] = 0;
     free(r->samples); free(r);
 }
+// Audible-sound measure for the speech gate: fixed windows (10 ms when the capture sets its rate), independent of
+// callback size, count as audible when their mean power reaches about -60 dBFS RMS. A click lights one or two.
+#define WITHIN_AUDIBLE_POWER 1e-6
+void within_ring_set_audible_window(WithinRing *r, size_t samples) { if (r && samples) r->window_size = samples; }
 int within_ring_push(WithinRing *r, const float *input, size_t count) {
     atomic_fetch_add(&r->writers, 1);
     int status = atomic_load(&r->status);
@@ -42,13 +50,21 @@ int within_ring_push(WithinRing *r, const float *input, size_t count) {
         return 2;
     }
     double energy = 0;
+    uint64_t audible = 0;
     for (size_t i = 0; i < length; i++) {
         float value = isfinite(input[i]) ? input[i] : 0;
         r->samples[(head + i) % r->capacity] = value;
-        energy += (double)value * value;
+        double power = (double)value * value;
+        energy += power;
+        r->window_energy += power;
+        if (++r->window_fill == r->window_size) {
+            if (r->window_energy / (double)r->window_size >= WITHIN_AUDIBLE_POWER) audible += r->window_size;
+            r->window_energy = 0; r->window_fill = 0;
+        }
     }
     atomic_store_explicit(&r->sum_squares, atomic_load(&r->sum_squares) + energy, memory_order_relaxed);
     atomic_store_explicit(&r->level, length ? (float)sqrt(energy / length) : 0, memory_order_relaxed);
+    if (audible) atomic_store_explicit(&r->active, atomic_load(&r->active) + audible, memory_order_relaxed);
     atomic_store_explicit(&r->count, total + length, memory_order_relaxed);
     atomic_store_explicit(&r->head, head + length, memory_order_release);
     if (total + length >= r->limit) {
@@ -91,3 +107,4 @@ double within_ring_mean_energy(const WithinRing *r) {
     uint64_t count = atomic_load(&r->count);
     return count ? atomic_load(&r->sum_squares) / count : 0;
 }
+uint64_t within_ring_active_count(const WithinRing *r) { return atomic_load(&r->active); }

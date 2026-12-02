@@ -23,7 +23,9 @@ func streamBenchmark() async {
         URLProtocol.registerClass(OfflineProbe.self)
         defer { URLProtocol.unregisterClass(OfflineProbe.self) }
         let manifest = try loadManifest()
-        let speech = LocalSpeech()
+        let requested = ProcessInfo.processInfo.environment["WITHIN_SPEECH_PLACEMENT"]
+        guard let placement = requested.map(LocalSpeech.Placement.benchmark) ?? .shipping else { print("WITHIN_SPEECH_PLACEMENT must be decoder-encoder, each ane, cpu or gpu."); exit(2) }
+        let speech = LocalSpeech(placement: placement)
         let file = try AVAudioFile(forReading: URL(fileURLWithPath: CommandLine.arguments[3]))
         let format = file.processingFormat
         guard format.commonFormat == .pcmFormatFloat32, format.channelCount > 0, file.length > 1600,
@@ -73,7 +75,8 @@ func streamBenchmark() async {
             "decoderSetupSeconds": seconds(decoderStart, decoderReady), "samplesBufferedBeforeDecoder": first,
             "releaseToResultSeconds": seconds(stopped, finished), "ringCapacitySamples": ring.capacity,
             "ringFinalStatus": ring.status, "peakResidentBytes": usage.ru_maxrss, "interceptedNetworkRequests": OfflineProbe.requestCount,
-            "syntheticFixtureTranscript": text, "modelRevision": manifest.revision]
+            "syntheticFixtureTranscript": text, "modelRevision": manifest.revision,
+            "placement": placement.label]
         try writeReport(report, to: URL(fileURLWithPath: CommandLine.arguments[4]))
         await speech.unload()
         print("Paced local fixture run completed. No microphone was opened."); exit(0)

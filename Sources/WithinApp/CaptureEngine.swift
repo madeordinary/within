@@ -63,7 +63,8 @@ final class CaptureEngine {
             guard format.channelCount > 0, format.sampleRate >= 8000, format.sampleRate <= 192000,
                   format.commonFormat == .pcmFormatFloat32, !format.isInterleaved else { throw CaptureFailure.format }
             sampleRate = format.sampleRate
-            let ring = AudioRing(capacity: limits.ringCapacity(sampleRate: sampleRate), sampleLimit: limits.sampleLimit(sampleRate: sampleRate))
+            let ring = AudioRing(capacity: limits.ringCapacity(sampleRate: sampleRate), sampleLimit: limits.sampleLimit(sampleRate: sampleRate),
+                                 sampleRate: sampleRate)
             self.ring = ring
             input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
                 // The real-time callback only copies channel zero into a fixed C ring.

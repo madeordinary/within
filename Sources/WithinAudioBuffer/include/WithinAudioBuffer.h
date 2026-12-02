@@ -13,3 +13,7 @@ uint64_t within_ring_count(const WithinRing *ring);
 size_t within_ring_pending(const WithinRing *ring);
 float within_ring_level(const WithinRing *ring);
 double within_ring_mean_energy(const WithinRing *ring);
+// Window length for the audible measure (default 512 samples); set before capture starts.
+void within_ring_set_audible_window(WithinRing *ring, size_t samples);
+// Samples in fixed windows whose mean power reached about -60 dBFS RMS: audible sound, not silence.
+uint64_t within_ring_active_count(const WithinRing *ring);
