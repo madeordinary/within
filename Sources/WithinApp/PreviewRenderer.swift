@@ -30,7 +30,7 @@ func renderPreviews(to directory: URL) throws {
         if practice { _ = navigation.navigate(to: .home, practice: true, model: model, blocked: false, confirmPracticeExit: { false }) }
         return AppWindowView(model: model, navigation: navigation, togglePractice: { _ in })
     }
-    for state in ["setup", "ready", "model-error", "missing-input", "permission", "recovery", "recording",
+    for state in ["setup", "ready", "model-error", "missing-input", "permission", "recovery", "recovery-earlier", "earlier-words", "recording",
                   "recording-no-field", "recording-no-access", "recording-cant-type", "practice", "practice-empty", "practice-empty-toggle", "history", "history-confirm", "history-empty", "history-off", "notes", "notes-not-saved", "note-recording", "notes-empty", "update-available",
                   "recovery-dictionary", "inserted-dictionary", "practice-dictionary",
                   "dictionary", "dictionary-empty", "dictionary-unreadable", "dictionary-recording", "dictation-dictionary-unreadable",
@@ -57,7 +57,7 @@ func renderPreviews(to directory: URL) throws {
         for dark in [false, true] {
             let name = "within-\(state)\(dark ? "-dark" : "")"
             switch state {
-            case "recovery": try render(name, view: shell(model, .recovery), size: shellSize, dark: dark)
+            case "recovery", "recovery-earlier", "earlier-words": try render(name, view: shell(model, .recovery), size: shellSize, dark: dark)
             case "recovery-dictionary":
                 try render(name, view: shell(model, .recovery), size: shellSize, dark: dark)
                 model.switchPendingWords()

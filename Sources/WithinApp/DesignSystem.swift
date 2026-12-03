@@ -224,7 +224,7 @@ struct ModelPanel: View {
             }
             DisclosureGroup("Model details & licenses") {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Parakeet TDT 0.6B v3 · English\n632 MB · CC BY 4.0\nCore ML conversion by Fluid Inference")
+                    Text("Parakeet TDT 0.6B v3 · used for English\n632 MB · CC BY 4.0\nCore ML conversion by Fluid Inference")
                     Text("Stored in ~/Library/Application Support/Within/Models")
                     Link("Model source & attribution ↗", destination: URL(string: "https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v3-coreml")!).foregroundStyle(Palette.accent)
                     Text("Opening the link connects to Hugging Face in your browser.")

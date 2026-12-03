@@ -63,14 +63,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 ensureMainWindow(); present(mainWindow)
             }
             model.dismissRecovery = { [weak self] in self?.dismissRecovery() }
+            model.hideReviewForBoundary = { [weak self] in self?.hideReviewForBoundary() }
             model.stateChanged = { [weak self] in self?.refreshStatus() }
             makeMenu()
             prepareRecordingPanel()
             localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 // Escape never cancels a note recording or a meeting; their own controls end them.
-                guard event.keyCode == 53, let self, self.model.phase != .ready, !self.model.isRecordingNote, self.model.activeCapture != .meeting else { return event }
+                guard event.keyCode == 53, let self else { return event }
+                // On the review page with only earlier words, Escape hides the window, as it does for pending words.
+                let reviewingEarlier = self.model.phase == .ready && !self.model.heldWords.isEmpty && self.navigation.page == .recovery
+                guard self.model.phase != .ready || reviewingEarlier, !self.model.isRecordingNote, self.model.activeCapture != .meeting else { return event }
                 guard NSApp.modalWindow == nil, NSApp.keyWindow?.attachedSheet == nil else { return event }
-                if self.model.phase == .recovery {
+                if self.model.phase == .recovery || reviewingEarlier {
                     guard self.navigation.page == .recovery,
                           Self.canHideRecovery(for: event.window, recovery: self.mainWindow) else { return event }
                     self.mainWindow?.orderOut(nil)
@@ -102,6 +106,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let model else { return .terminateNow }
         guard confirmQuitWithUnsavedNotes(model) else { return .terminateCancel }
+        // Earlier words go with any quit. With a note recording or a meeting to save, ask about them first; a plain quit
+        // asks below.
+        if !model.heldWords.isEmpty, model.isRecordingNote || model.meetingNeedsSaveToQuit, !Self.quitIsPowerOff {
+            let alert = NSAlert()
+            alert.messageText = model.heldWords.count == 1 ? "Quit and discard your earlier words?" : "Quit and discard \(model.heldWords.count) earlier dictations?"
+            alert.informativeText = "Within doesn’t save words waiting for review. They’ll be discarded when Within quits."
+            alert.addButton(withTitle: "Keep Within open"); alert.addButton(withTitle: "Quit and discard")
+            guard runConfirmation(alert) == .alertSecondButtonReturn else { return .terminateCancel }
+        }
         // An open meeting, or a finished one with an edit or a failed save still to write: quit once it is saved.
         if model.meetingNeedsSaveToQuit {
             // Logout, restart or shutdown never waits on an alert, which would sit while capture runs; neither does a
@@ -142,8 +155,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 : "Your note is saved about every ten seconds. Words from the last few seconds may be lost. Choose Stop in the note first to keep everything."
             alert.addButton(withTitle: "Keep Within open"); alert.addButton(withTitle: "Quit anyway")
             if runConfirmation(alert) != .alertSecondButtonReturn { return .terminateCancel }
-        } else if model.phase != .ready {
-            let alert = NSAlert(); alert.messageText = "Quit and discard this dictation?"
+        } else if model.phase != .ready || !model.heldWords.isEmpty {
+            let alert = NSAlert()
+            alert.messageText = model.phase != .ready ? "Quit and discard this dictation?"
+                : model.heldWords.count == 1 ? "Quit and discard your earlier words?" : "Quit and discard \(model.heldWords.count) earlier dictations?"
             alert.informativeText = "Within doesn’t save recordings or pending words. Anything waiting here will be discarded."
             alert.addButton(withTitle: "Keep Within open"); alert.addButton(withTitle: "Quit and discard")
             if runConfirmation(alert) != .alertSecondButtonReturn { return .terminateCancel }
@@ -436,7 +451,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         ensureMainWindow()
         let changed = navigation.navigate(to: page, practice: practice, back: back, model: model,
             blocked: navigationBlocked, confirmPracticeExit: confirmPracticeExit)
-        if !changed, page == .recovery, model.phase == .recovery { deferredRecovery = true }
+        // Only a request a dialog or shortcut edit held up waits; choosing to stay in Practice is an answer, not a delay.
+        if !changed, page == .recovery, model.hasWordsToReview, navigationBlocked || model.editingShortcut { deferredRecovery = true }
         updateWindowChrome()
         present(mainWindow)
         return changed
@@ -470,15 +486,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func presentDeferredRecovery() {
         guard deferredRecovery, !navigationBlocked, !model.editingShortcut else { return }
         deferredRecovery = false
-        if model.phase == .recovery { showRecoveryWindow() }
+        if model.hasWordsToReview { showRecoveryWindow() }
     }
     private func dismissRecovery() {
-        deferredRecovery = false
+        // A Review request held up by a dialog still stands while earlier words remain.
+        if model.phase == .recovery || !model.hasWordsToReview { deferredRecovery = false }
         if model.phase == .recovery {
             // Lock/sleep hides pending words without dropping the session.
             mainWindow?.orderOut(nil)
             navigation.recoveryDismissed()
-        } else if navigation.page == .recovery {
+        } else if navigation.page == .recovery, !model.hasWordsToReview {
+            // Earlier words keep the review page open.
+            navigation.recoveryDismissed()
+        }
+        updateWindowChrome()
+    }
+    private func hideReviewForBoundary() {
+        deferredRecovery = false
+        if navigation.page == .recovery {
+            mainWindow?.orderOut(nil)
             navigation.recoveryDismissed()
         }
         updateWindowChrome()
@@ -507,7 +533,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         return alert.runModal()
     }
     private func showRecoveryWindow() {
-        guard model.phase == .recovery else { return }
+        guard model.hasWordsToReview else { return }
         navigate(to: .recovery)
     }
     /// Construct the hidden feedback view at launch, before the first shortcut needs it.
@@ -561,12 +587,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func refreshStatusMenu() {
         let active = model.phase == .preparing || model.phase == .recording || model.phase == .transcribing
         actionItem?.title = model.isRecordingNote ? "Stop Note Recording" : model.isActive ? "Stop and Transcribe" : "Start Dictation"
-        actionItem?.isEnabled = model.isActive || model.canStartDictation
+        actionItem?.isEnabled = model.isActive || model.canStartDictationHoldingWords
         cancelItem?.isEnabled = active
         // Dictation's items would stop the meeting's session; a meeting has its own controls.
         let meeting = model.activeCapture == .meeting
         actionItem?.isHidden = meeting; cancelItem?.isHidden = meeting
-        reviewItem?.isHidden = model.phase != .recovery
+        reviewItem?.isHidden = !model.hasWordsToReview
         originalItem?.isHidden = model.lastDictationChange == nil
         quitItem?.title = finishingMeetingToQuit ? Self.finishingTitle : "Quit Within"
         quitItem?.isEnabled = !finishingMeetingToQuit

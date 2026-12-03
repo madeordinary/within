@@ -328,6 +328,14 @@ enum ChromiumApps {
 }
 
 /// What a checked delivery into a Chromium-based app achieved.
+/// A delivery's result: what happened, the words actually written (with any leading space), and, only when the field's
+/// length and caret proved the write, what to remember for spacing the next dictation into the same field.
+struct Delivery {
+    let outcome: CheckedInsert
+    let written: String
+    var memory: InsertionMemory? = nil
+}
+
 enum CheckedInsert: Equatable {
     /// The field changed exactly as the words would change it.
     case confirmed
@@ -341,29 +349,57 @@ extension AccessibilityTarget {
     /// Delivery into a Chromium-based app. A field on the verified typing list gets typed text; any other gets a direct
     /// write checked against its length and selection. A write that isn't confirmed is uncertain, never "nothing
     /// typed", because a renderer may still apply it later.
-    func insertChecked(_ text: String, stillCurrent: () -> Bool) async -> CheckedInsert {
-        if let reason = evidence().blockReason { return .notApplied(reason) }
-        if typesInstead { return await typeChecked(text, stillCurrent: stillCurrent) }
-        guard let before = snapshot() else { return .notApplied(.unknownSafety) }
+    /// `memory` is Within's last insertion into this same field: a space goes first only if the snapshot taken right
+    /// before the write shows the field exactly as Within left it.
+    func insertChecked(_ words: String, continuing memory: InsertionMemory? = nil, stillCurrent: () -> Bool) async -> Delivery {
+        if let reason = evidence().blockReason { return Delivery(outcome: .notApplied(reason), written: words) }
+        if typesInstead { return await typeChecked(words, continuing: memory, stillCurrent: stillCurrent) }
+        guard let before = snapshot() else { return Delivery(outcome: .notApplied(.unknownSafety), written: words) }
+        let text = InsertionSpacing.prefix(for: words, after: memory, now: before) + words
         // The snapshot can take a moment: the destination must still be the same, immediately before the write.
-        if let reason = recheck(typing: false, stillCurrent: stillCurrent) { return .notApplied(reason) }
-        guard AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFString) == .success else { return .uncertain }
-        guard !before.isEmpty else { return .uncertain }
-        return await settle(before: before, length: text.utf16.count, window: .milliseconds(600), stillCurrent: stillCurrent) == .confirmed ? .confirmed : .uncertain
+        if let reason = recheck(typing: false, stillCurrent: stillCurrent) { return Delivery(outcome: .notApplied(reason), written: text) }
+        guard AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFString) == .success else {
+            return Delivery(outcome: .uncertain, written: text)
+        }
+        guard !before.isEmpty else { return Delivery(outcome: .uncertain, written: text) }
+        let settled = await settle(before: before, length: text.utf16.count, window: .milliseconds(600), stillCurrent: stillCurrent)
+        guard settled.check == .confirmed else { return Delivery(outcome: .uncertain, written: text) }
+        return Delivery(outcome: .confirmed, written: text, memory: settled.after.flatMap { InsertionMemory.proven(inserted: text, before: before, after: $0) })
+    }
+
+    /// A direct write into a field outside Chromium, trusted on its success as before. The full destination check runs
+    /// first, since it can take a while; spacing is then decided from a snapshot right before the write, after a final
+    /// quick check. The field is remembered only when its length and caret prove the write.
+    func writeDirect(_ words: String, continuing memory: InsertionMemory? = nil) -> Delivery {
+        if let reason = evidence().blockReason { return Delivery(outcome: .notApplied(reason), written: words) }
+        let before = snapshot()
+        let text = InsertionSpacing.prefix(for: words, after: memory, now: before) + words
+        if let reason = recheck(typing: false, stillCurrent: { true }) { return Delivery(outcome: .notApplied(reason), written: text) }
+        guard AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFString) == .success else {
+            return Delivery(outcome: .uncertain, written: text)
+        }
+        guard let before, let after = snapshot(),
+              WriteVerification.check(before: before, after: after, insertedLength: text.utf16.count) == .confirmed else {
+            return Delivery(outcome: .confirmed, written: text)
+        }
+        return Delivery(outcome: .confirmed, written: text, memory: InsertionMemory.proven(inserted: text, before: before, after: after))
     }
 
     /// Types the words as keyboard text posted to this app alone. No clipboard. Never Return, Tab or Escape: text
     /// with a line break or any other control code isn't typed, nor while the keyboard isn't a plain layout.
-    func typeChecked(_ text: String, stillCurrent: () -> Bool) async -> CheckedInsert {
-        guard Self.typeable(text) else { return .notApplied(.notAccepted) }
+    func typeChecked(_ words: String, continuing memory: InsertionMemory? = nil, stillCurrent: () -> Bool) async -> Delivery {
+        func notTyped(_ reason: RecoveryReason) -> Delivery { Delivery(outcome: .notApplied(reason), written: words) }
+        guard Self.typeable(words) else { return notTyped(.notAccepted) }
         // A shortcut key still held would turn letters into commands; wait up to a second for release.
         for _ in 0..<100 where Self.modifiersDown {
             try? await Task.sleep(for: .milliseconds(10))
-            guard stillCurrent(), !Task.isCancelled else { return .notApplied(.notAccepted) }
+            guard stillCurrent(), !Task.isCancelled else { return notTyped(.notAccepted) }
         }
-        guard !Self.modifiersDown, Self.plainKeyboardLayout else { return .notApplied(.notAccepted) }
-        if let reason = evidence().blockReason { return .notApplied(reason) }
-        guard let before = snapshot(), !before.isEmpty else { return .notApplied(.notAccepted) }
+        guard !Self.modifiersDown, Self.plainKeyboardLayout else { return notTyped(.notAccepted) }
+        if let reason = evidence().blockReason { return notTyped(reason) }
+        guard let before = snapshot(), !before.isEmpty else { return notTyped(.notAccepted) }
+        // Spacing is decided from this snapshot, after the wait, right before the first key event.
+        let text = InsertionSpacing.prefix(for: words, after: memory, now: before) + words
         // Claude's empty message box counts its empty paragraph as one character; only this field gets that allowance.
         let emptyParagraph = typesInstead
         // A private event source keeps the keyboard's live modifier state out of the typed events. Virtual key 0
@@ -372,9 +408,13 @@ extension AccessibilityTarget {
         let pid = application.processIdentifier
         var typed = 0
         for chunk in Self.chunks(text) {
-            if let reason = recheck(typing: true, stillCurrent: stillCurrent) { return typed == 0 ? .notApplied(reason) : .uncertain }
+            if let reason = recheck(typing: true, stillCurrent: stillCurrent) {
+                return Delivery(outcome: typed == 0 ? .notApplied(reason) : .uncertain, written: text)
+            }
             guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
-                  let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) else { return typed == 0 ? .notApplied(.notAccepted) : .uncertain }
+                  let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) else {
+                return Delivery(outcome: typed == 0 ? .notApplied(.notAccepted) : .uncertain, written: text)
+            }
             let units = Array(chunk.utf16)
             down.flags = []; up.flags = []
             down.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
@@ -384,8 +424,10 @@ extension AccessibilityTarget {
             try? await Task.sleep(for: .milliseconds(4))
         }
         // Keystrokes were sent; if the field doesn't show them, it may still be catching up. Never "nothing typed".
-        return await settle(before: before, length: typed, window: .milliseconds(450), emptyParagraph: emptyParagraph,
-                            stillCurrent: stillCurrent) == .confirmed ? .confirmed : .uncertain
+        let settled = await settle(before: before, length: typed, window: .milliseconds(450), emptyParagraph: emptyParagraph,
+                                   stillCurrent: stillCurrent)
+        guard settled.check == .confirmed else { return Delivery(outcome: .uncertain, written: text) }
+        return Delivery(outcome: .confirmed, written: text, memory: settled.after.flatMap { InsertionMemory.proven(inserted: text, before: before, after: $0) })
     }
 
     /// Checks made immediately before each write or key event, slowest first so the quick ones are freshest:
@@ -404,18 +446,19 @@ extension AccessibilityTarget {
 
     /// Watches the field's length and selection until they show the words arrived or `window` passes. A Chromium
     /// renderer applies a change a little after the event or write that caused it.
+    /// Waits for the field to show the write. `after` is the snapshot that confirmed it, if any.
     private func settle(before: FieldSnapshot, length: Int, window: Duration, emptyParagraph: Bool = false,
-                        stillCurrent: () -> Bool) async -> WriteCheck {
+                        stillCurrent: () -> Bool) async -> (check: WriteCheck, after: FieldSnapshot?) {
         let deadline = ContinuousClock.now.advanced(by: window)
         var latest = WriteCheck.unchanged
         repeat {
             try? await Task.sleep(for: .milliseconds(25))
-            guard stillCurrent(), !Task.isCancelled else { return .uncertain }
-            latest = WriteVerification.check(before: before, after: snapshot() ?? FieldSnapshot(), insertedLength: length,
-                                             emptyParagraphCountsAsOne: emptyParagraph)
-            if latest == .confirmed { return .confirmed }
+            guard stillCurrent(), !Task.isCancelled else { return (.uncertain, nil) }
+            let after = snapshot() ?? FieldSnapshot()
+            latest = WriteVerification.check(before: before, after: after, insertedLength: length, emptyParagraphCountsAsOne: emptyParagraph)
+            if latest == .confirmed { return (.confirmed, after) }
         } while ContinuousClock.now < deadline
-        return latest
+        return (latest, nil)
     }
 
     /// The app still reports this element as focused. One quick request; a slow answer counts as moved.

@@ -20,7 +20,7 @@ final class AppNavigation: ObservableObject {
         guard !blocked, !model.editingShortcut else { return false }
         let leavesPractice = destination != .home || practice == false
         guard !leavesPractice || allowPracticeExit(model: model, confirm: confirmPracticeExit) else { return false }
-        guard destination != .recovery || model.phase == .recovery else { return false }
+        guard destination != .recovery || model.hasWordsToReview else { return false }
         guard destination != .meetings || model.showsMeetingsSpace else { return false }
         if destination == .home { history.removeAll() }
         else if destination != page {
@@ -95,7 +95,7 @@ struct SidebarView: View {
                 item("Meetings", icon: "person.2.wave.2", selected: page == .meetings, emphasized: model.activeCapture == .meeting,
                      badge: Self.meetingsBadge(phase: model.meetings.phase, toReview: model.meetingsToReview.count)) { navigate(.meetings) }
             }
-            if model.phase == .recovery {
+            if model.hasWordsToReview {
                 item("Words to review", icon: "text.bubble", selected: page == .recovery, emphasized: true) { navigate(.recovery) }
             }
             Spacer(minLength: 24)
@@ -190,7 +190,9 @@ struct MainView: View {
         case .preparing: return model.isPracticeSession ? "Your words will appear in the practice area below." : "Your words will go to the text field you chose."
         case .recording: return model.mode == .hold ? "Release your shortcut to finish, or Escape to cancel." : "Press your shortcut again to finish, or Escape to cancel."
         case .transcribing: return model.isPracticeSession ? "Your practice words are finishing on this Mac." : "Keep your cursor in place while transcription finishes."
-        case .recovery: return "Your words are still here. Review them before starting again."
+        case .recovery: return model.heldWords.count < AppModel.heldWordsLimit
+            ? "Your words are still here. Review them, or use your shortcut to start another dictation."
+            : "Your words are still here. Review them before starting again."
         case .ready:
             if model.editingShortcut { return "Dictation is paused while the shortcut dialog is open." }
             if needsSetup { return "A few choices, then a little more room to think." }
@@ -383,6 +385,11 @@ struct SessionStatusView: View {
             dictationStatus
         }
     }
+    /// The message beside the microphone state, without a closing "Microphone off." the label already shows.
+    static func statusDetail(_ message: String, microphoneOffShown: Bool) -> String {
+        guard microphoneOffShown, message.hasSuffix("Microphone off.") else { return message }
+        return String(message.dropLast("Microphone off.".count)).trimmingCharacters(in: .whitespaces)
+    }
     private var dictationStatus: some View {
         HStack(spacing: 10) {
             HStack(spacing: 8) {
@@ -391,15 +398,16 @@ struct SessionStatusView: View {
                     .accessibilityHidden(true)
                 Text(model.phase == .recording ? (model.audioFlowing ? "Microphone on · \(Int(model.elapsed))s" : "Starting microphone…") : "Microphone off")
                     .font(.system(size: 12, weight: .semibold))
-                if !model.message.isEmpty {
-                    Text(model.message).font(.system(size: 12)).foregroundStyle(Palette.secondary).lineLimit(2)
+                let detail = Self.statusDetail(model.message, microphoneOffShown: model.phase != .recording)
+                if !detail.isEmpty {
+                    Text(detail).font(.system(size: 12)).foregroundStyle(Palette.secondary).lineLimit(2)
                 }
             }.accessibilityElement(children: .combine).accessibilityFocused($messageFocused)
                 .padding(.horizontal, 12).padding(.vertical, 7)
                 .background(Palette.tint.opacity(0.5), in: Capsule())
             Spacer(minLength: 6)
-            if model.phase == .recovery { Button("Review words") { model.showRecovery?() }.primaryAction() }
-            else if model.isActive { Button("Stop", action: model.stop).primaryAction(); Button("Cancel", action: model.cancel).quietAction() }
+            if model.isActive { Button("Stop", action: model.stop).primaryAction(); Button("Cancel", action: model.cancel).quietAction() }
+            else if model.phase == .recovery || (!model.heldWords.isEmpty && !model.workerBusy) { Button("Review words") { model.showRecovery?() }.primaryAction() }
             else if model.workerBusy { ProgressView().controlSize(.small).accessibilityLabel("Finishing current work") }
         }.onChange(of: focusRequest) { messageFocused = true }
     }
@@ -445,13 +453,16 @@ struct SetupView: View {
     @State private var pendingHistoryRemoval = 0
     private let steps = ["Welcome", "Microphone", "Local speech", "Shortcut", "Choices"]
     private var lastStep: Int { steps.count - 1 }
-    /// Shows Off until the person picks a period. Finishing setup never writes a history choice: picking one
-    /// applies it at once, as in Settings, so an untouched setup leaves an unset or earlier choice as it was.
+    /// Shows Off until the person picks a period. Picking one applies it at once, as in Settings; finishing records
+    /// Off only when nothing was ever chosen, so an earlier choice stays as it was.
     private var chosenHistory: HistoryRetention { model.historyRetention ?? .off }
     private var chosenUpdates: Bool { model.automaticUpdateChecks ?? false }
     /// The update choice applies when tapped, as history does, so a later change in Settings is never written over.
     /// Finishing only records Off when nothing was ever chosen.
-    private func saveChoices() { if model.automaticUpdateChecks == nil { model.setAutomaticUpdateChecks(false) } }
+    private func saveChoices() {
+        if model.automaticUpdateChecks == nil { model.setAutomaticUpdateChecks(false) }
+        model.recordHistoryOffIfUnchosen()
+    }
     private var canContinue: Bool {
         if step == 1 { return model.microphoneAllowed && model.selectedInputAvailable }
         if step == 2 { return model.modelVerified && !model.modelBusy }
@@ -652,7 +663,7 @@ struct PracticeView: View {
                     Button("Stop and transcribe", action: model.stop).primaryAction()
                     Button("Cancel", action: model.cancel).quietAction()
                 } else {
-                    Button("Start practice") { model.start(practice: true) }.primaryAction().disabled(!model.canStartDictation)
+                    Button("Start practice") { model.start(practice: true) }.primaryAction().disabled(!model.canStartDictationHoldingWords)
                 }
                 Spacer()
                 Button("Clear", action: model.clearPractice).quietAction()
@@ -667,51 +678,128 @@ struct PracticeView: View {
 struct RecoveryView: View {
     @ObservedObject var model: AppModel
     @FocusState private var copyFocused: Bool
-    @State private var confirmingDiscard = false
+    /// The dictation a Discard confirmation was opened for: a newer one reaching review meanwhile is never discarded.
+    @State private var discardingSession: UUID?
+    @State private var discardingHeld: AppModel.HeldWords.ID?
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text("Your words are here.").font(Typography.display(30)).accessibilityAddTraits(.isHeader)
-            Text(model.recoveryDetail).font(.system(size: 13)).foregroundStyle(Palette.secondary).fixedSize(horizontal: false, vertical: true)
-            ScrollView {
-                Text(model.pendingText).textSelection(.enabled).font(.system(size: 16)).lineSpacing(5)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(18)
-            }.frame(minHeight: 120, maxHeight: 260).background(Palette.canvas.opacity(0.75), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .accessibilityLabel("Pending dictation")
-                .accessibilityValue(model.session.alternateTranscript == nil ? "" : model.session.showingOriginal ? "Original transcription" : "Your spellings")
-            if !model.session.dictionaryChanges.isEmpty {
-                HStack(spacing: 10) {
-                    Image(systemName: "character.book.closed").foregroundStyle(Palette.secondary).accessibilityHidden(true)
-                    Group {
-                        if model.session.showingOriginal { Text("Showing the original transcription.") }
-                        else {
-                            DictionaryPairsText(prefix: "Your dictionary made \(AppModel.count(model.session.dictionaryChanges.count, "change")): ",
-                                changes: model.session.dictionaryChanges)
-                        }
-                    }.font(.system(size: 12)).foregroundStyle(Palette.secondary).fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 8)
-                    Button(model.session.showingOriginal ? "Use your spellings" : "Use original transcription", action: model.switchPendingWords)
-                        .quietAction().disabled(model.workerBusy || model.returning)
-                }
+        Group {
+            // Without earlier words the page is laid out as it always was; with them it scrolls.
+            if model.heldWords.isEmpty {
+                content.padding(32).frame(minWidth: 460, minHeight: 420).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            } else {
+                ScrollView { content.padding(32).frame(maxWidth: .infinity, alignment: .topLeading) }.frame(minWidth: 460, minHeight: 420)
             }
-            Text("Leaving this page or closing Within’s window keeps these words available. A new dictation won’t replace them.")
-                .font(.system(size: 12)).foregroundStyle(Palette.secondary)
-            HStack {
-                Button("Return to \(model.targetName) and Insert", action: model.returnToOriginal).quietAction()
-                    .disabled(!model.canReturn || model.workerBusy)
-                Spacer()
-                Button("Copy") { model.copyPending() }.primaryAction().focused($copyFocused)
-                    .keyboardShortcut("c", modifiers: [.command, .shift]).disabled(model.workerBusy || model.returning)
-                Button("Discard…", role: .destructive) { confirmingDiscard = true }.quietAction().disabled(model.workerBusy || model.returning)
-            }
-            Text("Copy uses your clipboard. Other apps, clipboard managers, and Universal Clipboard may read or sync these words.")
-                .font(.system(size: 11)).foregroundStyle(Palette.secondary)
-        }.padding(32).frame(minWidth: 460, minHeight: 420).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
             .foregroundStyle(Palette.text).tint(Palette.accent)
             .onAppear { copyFocused = true }
-            .confirmationDialog("Discard these words?", isPresented: $confirmingDiscard) {
-                Button("Discard words", role: .destructive, action: model.discard)
-                Button("Keep words", role: .cancel) {}
+            .confirmationDialog("Discard these words?", isPresented: Binding(get: { discardingSession != nil }, set: { if !$0 { discardingSession = nil } })) {
+                Button("Discard words", role: .destructive) {
+                    if let id = discardingSession, model.session.isCurrent(id) { model.discard() }
+                    discardingSession = nil
+                }
+                Button("Keep words", role: .cancel) { discardingSession = nil }
             } message: { Text("This removes the pending dictation. It cannot be undone.") }
+            .onChange(of: model.session.id) { discardingSession = nil }
+            // While a dictation runs, Escape belongs to it; with this question open it must only close the question.
+            .onChange(of: discardingHeld) { _, held in if held != nil { model.suspendEscapeShortcut() } else { model.resumeEscapeShortcut() } }
+            .onDisappear { if discardingHeld != nil { discardingHeld = nil; model.resumeEscapeShortcut() } }
+            .confirmationDialog("Discard these earlier words?", isPresented: Binding(get: { discardingHeld != nil }, set: { if !$0 { discardingHeld = nil } })) {
+                Button("Discard words", role: .destructive) { if let id = discardingHeld { model.discardHeld(id) }; discardingHeld = nil }
+                Button("Keep words", role: .cancel) { discardingHeld = nil }
+            } message: { Text("This removes these words. It cannot be undone.") }
+    }
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            if model.phase == .recovery { pending }
+            else {
+                Text("Your earlier words are here.").font(Typography.display(30)).accessibilityAddTraits(.isHeader)
+                Text("These were waiting for review when you started another dictation. They stay here until you copy or discard them, or quit Within.")
+                    .font(.system(size: 13)).foregroundStyle(Palette.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if !model.heldWords.isEmpty { earlier }
+        }
+    }
+
+    @ViewBuilder private var pending: some View {
+        Text("Your words are here.").font(Typography.display(30)).accessibilityAddTraits(.isHeader)
+        Text(model.recoveryDetail).font(.system(size: 13)).foregroundStyle(Palette.secondary).fixedSize(horizontal: false, vertical: true)
+        ScrollView {
+            Text(model.pendingText).textSelection(.enabled).font(.system(size: 16)).lineSpacing(5)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(18)
+        }.frame(minHeight: 120, maxHeight: 260).background(Palette.canvas.opacity(0.75), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .accessibilityLabel("Pending dictation")
+            .accessibilityValue(model.session.alternateTranscript == nil ? "" : model.session.showingOriginal ? "Original transcription" : "Your spellings")
+        if !model.session.dictionaryChanges.isEmpty {
+            HStack(spacing: 10) {
+                Image(systemName: "character.book.closed").foregroundStyle(Palette.secondary).accessibilityHidden(true)
+                Group {
+                    if model.session.showingOriginal { Text("Showing the original transcription.") }
+                    else {
+                        DictionaryPairsText(prefix: "Your dictionary made \(AppModel.count(model.session.dictionaryChanges.count, "change")): ",
+                            changes: model.session.dictionaryChanges)
+                    }
+                }.font(.system(size: 12)).foregroundStyle(Palette.secondary).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                Button(model.session.showingOriginal ? "Use your spellings" : "Use original transcription", action: model.switchPendingWords)
+                    .quietAction().disabled(model.workerBusy || model.returning)
+            }
+        }
+        Text("These words stay here if you leave this page, close Within’s window or start another dictation.")
+            .font(.system(size: 12)).foregroundStyle(Palette.secondary)
+        HStack {
+            Button("Return to \(model.targetName) and Insert", action: model.returnToOriginal).quietAction()
+                .disabled(!model.canReturn || model.workerBusy)
+            Spacer()
+            Button("Copy") { model.copyPending() }.primaryAction().focused($copyFocused)
+                .keyboardShortcut("c", modifiers: [.command, .shift]).disabled(model.workerBusy || model.returning)
+            Button("Discard…", role: .destructive) { discardingSession = model.session.id }.quietAction().disabled(model.workerBusy || model.returning)
+        }
+        Text("Copy uses your clipboard. Other apps, clipboard managers, and Universal Clipboard may read or sync these words.")
+            .font(.system(size: 11)).foregroundStyle(Palette.secondary)
+    }
+
+    /// Words that were waiting when another dictation started, newest first. Return isn't offered: their field was released.
+    private var earlier: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            // On its own page the title already says it.
+            if model.phase == .recovery {
+                Text("Earlier words").font(.system(size: 15, weight: .semibold)).accessibilityAddTraits(.isHeader).padding(.top, 8)
+            }
+            if !model.heldMessage.isEmpty {
+                Text(model.heldMessage).font(.system(size: 12)).foregroundStyle(Palette.secondary)
+            }
+            let newestFirst = Array(model.heldWords.reversed())
+            ForEach(Array(newestFirst.enumerated()), id: \.element.id) { position, held in
+                let time = held.date.formatted(date: .omitted, time: .shortened)
+                // Two items from the same minute still read differently.
+                let name = "earlier dictation \(position + 1) of \(newestFirst.count), from \(time)"
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(held.text).textSelection(.enabled).font(.system(size: 14)).lineSpacing(4)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if let caution = held.caution {
+                        Label(caution, systemImage: "exclamationmark.circle").font(.system(size: 12)).foregroundStyle(Palette.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    HStack {
+                        Text(time).font(.system(size: 11)).foregroundStyle(Palette.secondary)
+                        Spacer()
+                        if held.alternate != nil {
+                            Button(held.showingOriginal ? "Use your spellings" : "Use original transcription") { model.switchHeldWords(held.id) }
+                                .quietAction().accessibilityLabel(held.showingOriginal ? "Use your spellings in \(name)" : "Use original transcription in \(name)")
+                        }
+                        // Each item stands alone: a note recording or another dictation doesn't hold these up.
+                        Button("Copy") { model.copyHeld(held.id) }.quietAction().accessibilityLabel("Copy \(name)")
+                        Button("Discard…", role: .destructive) { discardingHeld = held.id }.quietAction().accessibilityLabel("Discard \(name)")
+                    }
+                }.padding(16).background(Palette.canvas.opacity(0.75), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .accessibilityElement(children: .contain).accessibilityLabel(name.prefix(1).capitalized + name.dropFirst())
+            }
+            if model.phase != .recovery {
+                Text("Copy uses your clipboard. Other apps, clipboard managers, and Universal Clipboard may read or sync these words.")
+                    .font(.system(size: 11)).foregroundStyle(Palette.secondary)
+            }
+        }
     }
 }
 

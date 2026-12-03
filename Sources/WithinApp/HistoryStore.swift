@@ -8,6 +8,13 @@ struct HistoryStore {
     let directory: URL
     private var file: URL { directory.appendingPathComponent("dictation-history.json") }
 
+    /// Whether a history file exists, without reading it; nil when that can't be told, such as for an unreadable folder.
+    var fileExists: Bool? {
+        do { _ = try FileManager.default.attributesOfItem(atPath: file.path); return true }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile { return false }
+        catch { return nil }
+    }
+
     func load() throws -> [HistoryEntry] {
         guard FileManager.default.fileExists(atPath: file.path) else { return [] }
         return try JSONDecoder().decode([HistoryEntry].self, from: Data(contentsOf: file))

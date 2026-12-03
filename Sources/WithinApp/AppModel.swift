@@ -168,7 +168,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var checkingForUpdates = false
     private var updateInstaller: UpdateInstaller?
     var readyToInstallUpdate: Bool {
-        phase == .ready && !workerBusy && !modelBusy && !editingShortcut && !meetings.isOpen && !meetingNeedsSaveToQuit
+        phase == .ready && heldWords.isEmpty && !workerBusy && !modelBusy && !editingShortcut && !meetings.isOpen && !meetingNeedsSaveToQuit
             && unsavedNoteIDs.isEmpty && noteSaveTasks.isEmpty
     }
 
@@ -204,6 +204,30 @@ final class AppModel: ObservableObject {
     @Published private(set) var typingHint: String?
     private var forcedRecovery: String?
     private var trial = InsertionTrial()
+    /// Within's own last insertion, in memory only: which field, the last character Within wrote, and the field's length
+    /// and caret right after. A second dictation into that field, untouched since, gets a space. Never the field's text.
+    private var lastInsertion: (pid: pid_t, element: AXUIElement, memory: InsertionMemory)?
+    /// Words that were waiting for review when another dictation started. In memory only, like pending words: they stay
+    /// until Copy, Discard or quit, and no dictation replaces them.
+    @Published private(set) var heldWords: [HeldWords] = []
+    struct HeldWords: Identifiable, Equatable {
+        let id = UUID()
+        /// The version in use; `alternate` is the other one when the dictionary changed the words, as for pending words.
+        var text: String
+        var alternate: String?
+        var showingOriginal: Bool
+        let changes: [DictionaryChange]
+        let sessionID: UUID
+        /// Shown on the item when the words may already be in the field, so Copy doesn't duplicate them unnoticed.
+        let caution: String?
+        let practice: Bool
+        let date: Date
+        /// The original transcription, only while your spellings are the version in use.
+        var original: String? { showingOriginal ? nil : alternate }
+    }
+    static let heldWordsLimit = 10
+    /// A failed Copy of earlier words, shown on the review page.
+    @Published private(set) var heldMessage = ""
     private var worker: Task<Void, Never>?
     private var modelTask: Task<Void, Never>?
     private var pulse: Task<Void, Never>?
@@ -253,11 +277,18 @@ final class AppModel: ObservableObject {
     /// Brings Within's window forward without changing its page.
     var showWindow: (() -> Void)?
     var dismissRecovery: (() -> Void)?
+    /// Lock, sleep or a user switch: hides the review page while earlier words remain, whatever else is running.
+    var hideReviewForBoundary: (() -> Void)?
 
     var phase: DictationPhase { session.phase }
     var pendingText: String { session.transcript ?? "" }
     var shortcutLabel: String { dictationShortcut.displayName }
-    var canStart: Bool { !editingShortcut && phase == .ready && !workerBusy && modelInstalled && modelVerified && !modelBusy && microphoneAllowed && selectedInputAvailable }
+    var canStart: Bool { phase == .ready && readyToRecord }
+    private var readyToRecord: Bool { !editingShortcut && !workerBusy && modelInstalled && modelVerified && !modelBusy && microphoneAllowed && selectedInputAvailable }
+    /// Words waiting for review can move to Earlier words so another dictation starts: not while Return is writing them,
+    /// and not past the limit, when the review page opens as before.
+    var canHoldPendingWords: Bool { phase == .recovery && !returning && heldWords.count < Self.heldWordsLimit && readyToRecord }
+    var hasWordsToReview: Bool { phase == .recovery || !heldWords.isEmpty }
     var selectedInputAvailable: Bool { microphoneUID.isEmpty ? !devices.isEmpty : devices.contains { $0.id == microphoneUID } }
     var selectedInputName: String {
         if microphoneUID.isEmpty { return devices.isEmpty ? "No microphone available" : "System default" }
@@ -278,6 +309,8 @@ final class AppModel: ObservableObject {
     }
     /// `canStart` is true between a meeting's stretches; dictation-facing controls use this instead.
     var canStartDictation: Bool { canStart && activeCapture == .none }
+    /// The status menu's Start Dictation: also when pending words would move to Earlier words first.
+    var canStartDictationHoldingWords: Bool { canStartDictation || (canHoldPendingWords && activeCapture == .none) }
     static let meetingDictationRefusal = "Finish your meeting to dictate."
     static let meetingNoteRefusal = "Finish your meeting to record a note."
     static let meetingModelRefusal = "Finish your meeting before removing the model."
@@ -572,7 +605,11 @@ final class AppModel: ObservableObject {
             // engine resolves and validates the actual route immediately before use.
             if !selectedInputAvailable { refreshInputList() }
         }
-        guard canStart else {
+        // Words waiting for review don't block a dictation into another app or Practice: they move to Earlier words, in
+        // memory only, once the new start is certain. With Within's own window in front there's no field to type into,
+        // so the review page shows instead.
+        let holding = canHoldPendingWords && (practice || frontAtShortcut?.processIdentifier != ProcessInfo.processInfo.processIdentifier)
+        guard canStart || holding else {
             if phase == .recovery { showRecovery?() }
             else if phase != .ready { announce(message) }
             else if modelBusy || workerBusy { message = readinessWaitMessage; announce(message) }
@@ -585,7 +622,10 @@ final class AppModel: ObservableObject {
         startupDiagnostics.begin(trigger: fromShortcut ? (mode == .hold ? .holdShortcut : .tapShortcut) : .control,
             practice: practice, at: requestedAt, recognitionDelay: recognitionDelay)
         startupDiagnostics.mark(.permissionsReady)
-        target?.stopObserving(); target = nil; initialBlock = nil; pendingCapture = nil; blockedAppName = nil; forcedRecovery = nil
+        // The pending words' field stays watched until they move, so a start that stops short still offers Return.
+        let pendingTarget = holding ? target : nil
+        if !holding { target?.stopObserving() }
+        target = nil; initialBlock = nil; pendingCapture = nil; blockedAppName = nil; forcedRecovery = nil
         pasteChosenForSession = false
         fromHoldShortcut = fromShortcut && mode == .hold
         audioFlowing = false
@@ -602,10 +642,12 @@ final class AppModel: ObservableObject {
                 target = destination.target
                 pasteChosenForSession = compatibilityPaste && !destination.canReplaceSelection
             case .failure(.unresponsive) where !waking:
+                target = pendingTarget; stopInputWatch()
                 message = "The app took too long to check the text field. Try again or use Practice in Within."
                 startupDiagnostics.finish()
                 announce(message); notify(); showMain?(); return
             case .failure(.blocked(.secureField)):
+                target = pendingTarget; stopInputWatch()
                 startupDiagnostics.finish()
                 message = "Dictation is unavailable in protected fields."; announce(message); return
             case .failure(let failure):
@@ -623,7 +665,11 @@ final class AppModel: ObservableObject {
             if pendingCapture == nil { stopInputWatch() }
         }
         startupDiagnostics.mark(.targetCaptured)
-        guard let id = session.begin() else { releaseTarget(); startupDiagnostics.finish(); return }
+        if holding { holdPending(releasing: pendingTarget) }
+        guard let id = session.begin() else {
+            releaseTarget(); if phase == .recovery { target = pendingTarget }
+            startupDiagnostics.finish(); return
+        }
         meetingWatcher.captureStarted()
         isPracticeSession = practice
         stopDiagnostics.begin()
@@ -850,6 +896,7 @@ final class AppModel: ObservableObject {
             guard session.isCurrent(id), !Task.isCancelled else { return .canceled }
         }
         pendingCapture = nil
+        var proven: InsertionMemory?
         if forcedRecovery != nil { trial.recover(.targetUnavailable) }
         else if let initialBlock { trial.recover(initialBlock) }
         else if pasteChosenForSession, let target, trial.authorize(rechecked(target.evidence(forCompatibilityPaste: true))) {
@@ -859,16 +906,20 @@ final class AppModel: ObservableObject {
             forcedRecovery = detail
         }
         else if let target, trial.authorize(rechecked(target.evidence())) {
-            if !target.checksWrites { trial.completeWrite(confirmed: target.replaceSelection(with: text)) }
+            let continuing = continuation(for: target)
+            let delivery: Delivery
+            if !target.checksWrites { delivery = target.writeDirect(text, continuing: continuing) }
             else {
-                let outcome = await target.insertChecked(text) { self.session.isCurrent(id) }
+                delivery = await target.insertChecked(text, continuing: continuing) { self.session.isCurrent(id) }
                 guard session.isCurrent(id), !Task.isCancelled else { return .canceled }
-                apply(outcome)
             }
+            proven = delivery.memory
+            apply(delivery.outcome)
         } else if target == nil { trial.recover(.targetUnavailable) }
         // Stamped before history or recovery presentation, so it measures the write or the decision not to write.
         deliveryDiagnostics.mark(.delivered)
         if trial.phase == .inserted {
+            remember(proven, in: target)
             session.finish(id); releaseTarget()
             message = Self.insertedMessage(changes: result.changes.count)
             announce(result.changed ? "Dictation inserted. Your dictionary made \(Self.count(result.changes.count, "change"))." : "Dictation inserted")
@@ -876,6 +927,7 @@ final class AppModel: ObservableObject {
             if result.changed { keepLastDictationChange(original: result.original, changes: result.changes, sessionID: id) }
             return .inserted
         } else {
+            lastInsertion = nil
             suspendEscapeShortcut()
             _ = session.recover(result, id: id)
             if case .recovery(let reason) = trial.phase { recoveryReason = reason }
@@ -900,13 +952,15 @@ final class AppModel: ObservableObject {
             let restored = target.restoreOriginalTarget()
             try? await Task.sleep(for: .milliseconds(180))
             guard session.isCurrent(id), phase == .recovery, recoveryActionEpoch == epoch else { returning = false; return }
+            var proven: InsertionMemory?
             if restored, trial.authorize(target.evidence(ignoreFocusHistory: true), explicitReturn: true) {
-                if !target.checksWrites { trial.completeWrite(confirmed: target.replaceSelection(with: pendingText)) }
+                if !target.checksWrites { let delivery = target.writeDirect(pendingText); proven = delivery.memory; apply(delivery.outcome) }
                 // The same checked delivery as dictation; Claude's field drops a plain write and would lose the words.
                 // Without a focus watcher, a move away and back between checks would go unnoticed, so it waits.
                 else if !target.resumeObserving() { trial.writeNotApplied(.targetUnavailable) }
                 else {
-                    let outcome = await target.insertChecked(pendingText) { self.session.isCurrent(id) && self.recoveryActionEpoch == epoch }
+                    let delivery = await target.insertChecked(pendingText) { self.session.isCurrent(id) && self.recoveryActionEpoch == epoch }
+                    let outcome = delivery.outcome; proven = delivery.memory
                     guard session.isCurrent(id) else { returning = false; return }
                     // A lock or sleep meanwhile stopped it: nothing sent offers Return again; anything sent is uncertain.
                     if recoveryActionEpoch != epoch, case .notApplied = outcome { apply(.notApplied(.focusChanged)) } else { apply(outcome) }
@@ -924,6 +978,8 @@ final class AppModel: ObservableObject {
             returning = false
             if trial.phase == .inserted {
                 let words = pendingText, original = session.originalTranscription, changes = session.dictionaryChanges
+                // The next dictation into this field, untouched since, gets a space.
+                remember(proven, in: target)
                 discard(); message = "Inserted into the original field."; announce(message)
                 recordHistory(words, original: nil, practice: isPracticeSession)
                 if let original { keepLastDictationChange(original: original, changes: changes, sessionID: id) }
@@ -953,7 +1009,69 @@ final class AppModel: ObservableObject {
     func discard() {
         guard !workerBusy else { return }
         session.cancel(); trial.discard(); releaseTarget(); recoveryReason = nil; recoveryDetail = ""
-        dismissRecovery?(); message = "Ready when you are."; notify()
+        // Earlier words keep the review page open.
+        if heldWords.isEmpty { dismissRecovery?() }
+        message = "Ready when you are."; notify()
+    }
+    /// Moves the words waiting for review to Earlier words, so a new dictation can start. Return isn't offered for them:
+    /// the original field is released. Copy and Discard work as for pending words.
+    func holdPendingWords() {
+        holdPending(releasing: target); releaseTarget()
+    }
+    /// Keeps both versions of words the dictionary changed, and the warning when they may already be in the field.
+    private func holdPending(releasing pendingTarget: AccessibilityTarget?) {
+        guard canHoldPendingWords, !pendingText.isEmpty else { return }
+        // The caution comes from why the words are pending, not from text on the page that a failed Copy may have replaced.
+        heldWords.append(HeldWords(text: pendingText, alternate: session.alternateTranscript, showingOriginal: session.showingOriginal,
+                                   changes: session.dictionaryChanges, sessionID: session.id ?? UUID(),
+                                   caution: recoveryReason == .uncertainWrite ? RecoveryReason.uncertainWrite.explanation : nil,
+                                   practice: isPracticeSession, date: Date()))
+        heldMessage = ""
+        recoveryActionEpoch += 1
+        pendingTarget?.stopObserving()
+        session.cancel(); trial.discard(); recoveryReason = nil; recoveryDetail = ""; forcedRecovery = nil
+        notify()
+    }
+    func copyHeld(_ id: HeldWords.ID, pasteboard: NSPasteboard = .general) {
+        guard let index = heldWords.firstIndex(where: { $0.id == id }) else { return }
+        let held = heldWords[index]
+        pasteboard.clearContents()
+        guard pasteboard.setString(held.text, forType: .string) else {
+            heldMessage = "Copy failed. Your earlier words are still here."; announce(heldMessage); return
+        }
+        heldWords.remove(at: index)
+        heldMessage = ""
+        message = "Copied. Your clipboard may sync through macOS."; announce("Copied to clipboard")
+        recordHistory(held.text, original: nil, practice: held.practice)
+        // A newer dictation's original stays: these words are older than any change kept after they moved here.
+        if let original = held.original, (lastDictationChange?.time ?? .distantPast) <= held.date {
+            keepLastDictationChange(original: original, changes: held.changes, sessionID: held.sessionID)
+        }
+        if !hasWordsToReview { dismissRecovery?() }
+        notify()
+    }
+    /// Shows the other version of earlier words the dictionary changed; Copy uses whichever is showing.
+    func switchHeldWords(_ id: HeldWords.ID) {
+        guard let index = heldWords.firstIndex(where: { $0.id == id }), let other = heldWords[index].alternate else { return }
+        heldWords[index].alternate = heldWords[index].text; heldWords[index].text = other; heldWords[index].showingOriginal.toggle()
+        announce(heldWords[index].showingOriginal ? "Showing original transcription" : "Showing your spellings")
+    }
+    func discardHeld(_ id: HeldWords.ID) {
+        guard heldWords.contains(where: { $0.id == id }) else { return }
+        heldWords.removeAll { $0.id == id }; heldMessage = ""
+        announce("Earlier words discarded")
+        if !hasWordsToReview { dismissRecovery?() }
+        notify()
+    }
+    /// Within's last insertion, when it went into this same field; the write decides spacing from its own snapshot.
+    private func continuation(for target: AccessibilityTarget) -> InsertionMemory? {
+        guard let last = lastInsertion, last.pid == target.application.processIdentifier, CFEqual(last.element, target.element) else { return nil }
+        return last.memory
+    }
+    /// Remembers a field only when its length and caret proved the insertion; anything else forgets.
+    private func remember(_ memory: InsertionMemory?, in target: AccessibilityTarget?) {
+        guard let memory, let target else { lastInsertion = nil; return }
+        lastInsertion = (target.application.processIdentifier, target.element, memory)
     }
     private func releaseTarget() {
         // The reason goes first, so clearing the wait can't briefly show or announce a warning.
@@ -2133,6 +2251,27 @@ final class AppModel: ObservableObject {
         historyNeedsReconfirmation = false
         if !previewMode { UserDefaults.standard.set(true, forKey: "historyChoiceConfirmed") }
     }
+    /// Setup shows History as Off until a period is picked. Finishing it records that Off when nothing was ever chosen,
+    /// so the Dictation page doesn't ask again. A history file an earlier install left behind is never removed this way:
+    /// the Dictation page asks about it instead.
+    func recordHistoryOffIfUnchosen() {
+        guard historyRetention == nil, historyStore.map({ $0.fileExists == false }) ?? true else { return }
+        historyRetention = .off
+        confirmHistoryChoice()
+        if !previewMode { UserDefaults.standard.set(HistoryRetention.off.rawValue, forKey: "historyRetention") }
+    }
+    /// Before the first history choice, reads a history file an earlier install left, so the choice can count what it
+    /// would delete. False when that file exists but can't be read, or its presence can't be told: then no choice applies.
+    func prepareFirstHistoryChoice() -> Bool {
+        guard historyRetention == nil, !previewMode, let historyStore else { return true }
+        switch historyStore.fileExists {
+        case false?: return true
+        case nil: return false
+        case true?:
+            guard let stored = try? historyStore.load() else { return false }
+            history = stored; return true
+        }
+    }
     func chooseHistoryRetention(_ retention: HistoryRetention) {
         loadHistoryBeforeFirstChoice()
         confirmHistoryChoice()
@@ -2257,7 +2396,9 @@ final class AppModel: ObservableObject {
         announceBoundaryPause()
     }
     func cancelForBoundary(_ reason: MeetingStretchEnd = .lockOrSleep) {
-        clearLastDictationChange()
+        clearLastDictationChange(); lastInsertion = nil; heldMessage = ""
+        // First, before a note or meeting returns early: earlier words stay, out of sight, like pending words.
+        if !heldWords.isEmpty { hideReviewForBoundary?() }
         meetingWatcher.lockOrSleep()
         let meetingOpen = meetings.isOpen
         if meetingOpen, meetings.isCapturing { boundaryPause = (reason, meetings.phase == .preparing) }
@@ -2492,7 +2633,16 @@ final class AppModel: ObservableObject {
             let id = session.begin()!; _ = session.recording(id)
             if state == "practice-transcribing" { _ = session.stopped(id) }
         }
-        if state == "recovery" || state == "practice-recovery" || state == "recovery-dictionary" {
+        if state == "recovery-earlier" || state == "earlier-words" {
+            // Two dictations that were waiting for review when another one started; fixed times keep renders stable.
+            heldWords = [HeldWords(text: "Remember to send Maya the draft before lunch.", alternate: nil, showingOriginal: false, changes: [],
+                                   sessionID: UUID(), caution: RecoveryReason.uncertainWrite.explanation, practice: false,
+                                   date: Date(timeIntervalSince1970: 1_796_302_800)),
+                         HeldWords(text: "Can we move the planning call to Thursday afternoon? Mornings are full this week.", alternate: nil,
+                                   showingOriginal: false, changes: [], sessionID: UUID(), caution: nil, practice: false,
+                                   date: Date(timeIntervalSince1970: 1_796_303_400))]
+        }
+        if state == "recovery" || state == "practice-recovery" || state == "recovery-dictionary" || state == "recovery-earlier" {
             isPracticeSession = state == "practice-recovery"
             let words = state == "recovery-dictionary" ? "I moved the ticket to gira and asked shivon to review it."
                 : "The best ideas often start as a few ordinary words. Let’s make a little room for them."

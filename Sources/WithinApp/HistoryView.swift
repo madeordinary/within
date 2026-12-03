@@ -25,6 +25,10 @@ struct HistoryRetentionPicker: View {
 struct HistoryOptInCard: View {
     @ObservedObject var model: AppModel
     @State private var choice: HistoryRetention = .week
+    /// A choice that would delete dictations an earlier install saved waits for confirmation, as in Settings.
+    @State private var confirming: HistoryRetention?
+    @State private var shownRemoval = 0
+    @State private var unreadable = false
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Label("Keep a history of your dictations?", systemImage: "clock.arrow.circlepath")
@@ -33,10 +37,35 @@ struct HistoryOptInCard: View {
                 .font(.system(size: 12)).foregroundStyle(Palette.secondary).fixedSize(horizontal: false, vertical: true)
             HistoryRetentionPicker(selection: $choice, includeOff: false)
             HStack(spacing: 10) {
-                Button("Keep history") { model.chooseHistoryRetention(choice) }.primaryAction()
-                Button("Not now") { model.chooseHistoryRetention(.off) }.quietAction()
+                Button("Keep history") { request(choice) }.primaryAction()
+                Button("Not now") { request(.off) }.quietAction()
+            }
+            if unreadable {
+                Text("Within couldn’t read the history an earlier version saved on this Mac, so nothing changed. Try again in a moment.")
+                    .font(.system(size: 12)).foregroundStyle(Palette.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }.withinSurface(padding: 18)
+            .confirmationDialog(confirmationTitle, isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } })) {
+                Button(confirming == .off ? "Delete and turn off" : "Delete older dictations", role: .destructive) {
+                    guard let retention = confirming else { return }
+                    confirming = nil
+                    // A dictation saved while deciding: ask again with the new count.
+                    if model.historyRemovalCount(for: retention) > shownRemoval { DispatchQueue.main.async { request(retention) } }
+                    else { model.chooseHistoryRetention(retention) }
+                }
+                Button("Keep them", role: .cancel) { confirming = nil }
+            } message: { Text("Removed dictations cannot be recovered.") }
+    }
+    private var confirmationTitle: String {
+        let count = shownRemoval == 1 ? "1 saved dictation" : "\(shownRemoval) saved dictations"
+        return confirming == .off ? "Turn off history and delete \(count)?" : "Keep history and delete \(count) older than that?"
+    }
+    private func request(_ retention: HistoryRetention) {
+        // A file that can't be read isn't empty: nothing is chosen, so nothing in it can be deleted later.
+        unreadable = !model.prepareFirstHistoryChoice()
+        if unreadable { model.announce("Within couldn’t read your earlier history. Nothing changed."); return }
+        let removal = model.historyRemovalCount(for: retention)
+        if removal > 0 { shownRemoval = removal; confirming = retention } else { model.chooseHistoryRetention(retention) }
     }
 }
 

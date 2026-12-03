@@ -77,7 +77,7 @@ func insertionProbe() async {
             // Exactly what delivery runs in a Chromium-based app.
             let writeStarted = clock.now
             let result = await target.insertChecked("Within probe ") { true }
-            report["outcome"] = "\(result)"
+            report["outcome"] = "\(result.outcome)"
             report["insertMs"] = Int(writeStarted.duration(to: clock.now) / .milliseconds(1))
             report["after"] = describe(target.snapshot() ?? FieldSnapshot())
         } else if write {

@@ -64,6 +64,45 @@ public enum WriteVerification {
     }
 }
 
+/// What Within remembers about its own last insertion, so a second dictation into the same field gets a space:
+/// the last character Within itself wrote, and the field's length and caret right after. Never the field's text.
+public struct InsertionMemory: Equatable {
+    public let lastCharacter: Character
+    public let after: FieldSnapshot
+
+    /// Nil unless the field reported its length and a collapsed caret after the write, consistent with the words being
+    /// there: at least as long as them, with the caret no earlier than their length and within the field.
+    public init?(inserted words: String, after: FieldSnapshot) {
+        let length = words.utf16.count
+        guard let last = words.last, let characters = after.characters, let caret = after.selectionLocation, after.selectionLength == 0,
+              characters >= length, caret >= length, caret <= characters else { return nil }
+        lastCharacter = last; self.after = after
+    }
+
+    /// Memory only from a write the snapshots prove landed where Within put it: the selection known before, and the
+    /// caret right after the words afterwards. Growth alone, with the caret elsewhere, proves nothing about the caret.
+    public static func proven(inserted words: String, before: FieldSnapshot, after: FieldSnapshot) -> InsertionMemory? {
+        guard let start = before.selectionLocation, before.selectionLength != nil,
+              after.selectionLocation == start + words.utf16.count else { return nil }
+        return InsertionMemory(inserted: words, after: after)
+    }
+}
+
+public enum InsertionSpacing {
+    /// Characters that attach to the word before them, so no space goes in front of them.
+    static let attaching: Set<Character> = [",", ".", ";", ":", "!", "?", ")", "]", "}", "%", "…", "'", "’"]
+
+    /// " " when the field is exactly as Within left it (the same length, the caret where Within's words ended, nothing
+    /// selected), Within's last character wasn't a space, and the new words don't start with punctuation that attaches
+    /// to the word before. Otherwise "". Typing, deleting, clicking elsewhere or selecting text changes the snapshot,
+    /// so Within never guesses about text it didn't write.
+    public static func prefix(for words: String, after memory: InsertionMemory?, now: FieldSnapshot?) -> String {
+        guard let memory, let now, now == memory.after, let first = words.first, !memory.lastCharacter.isWhitespace,
+              !first.isWhitespace, !attaching.contains(first) else { return "" }
+        return " "
+    }
+}
+
 /// Electron apps and Chromium browsers, recognized by the renderer helper every Chromium-based bundle ships:
 /// directly in Contents/Frameworks for Electron, inside the browser framework's Helpers folder otherwise.
 public enum ChromiumBundle {

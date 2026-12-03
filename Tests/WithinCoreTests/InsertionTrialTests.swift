@@ -219,4 +219,63 @@ final class InsertionTrialTests: XCTestCase {
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: frameworks) }
         XCTAssertTrue(ChromiumBundle.contains(locked))
     }
+
+    func testASecondDictationIntoAnUntouchedFieldGetsASpace() {
+        // "Done." was inserted into an empty field: 5 characters, caret after them.
+        let after = FieldSnapshot(characters: 5, selectionLocation: 5, selectionLength: 0)
+        let memory = InsertionMemory(inserted: "Done.", after: after)
+        XCTAssertNotNil(memory)
+        XCTAssertEqual(InsertionSpacing.prefix(for: "Next", after: memory, now: after), " ")
+        XCTAssertEqual(InsertionSpacing.prefix(for: "5 apples", after: memory, now: after), " ")
+        XCTAssertEqual(InsertionSpacing.prefix(for: "$5 each", after: memory, now: after), " ")
+        XCTAssertEqual(InsertionSpacing.prefix(for: "“Quoted”", after: memory, now: after), " ")
+        // Words starting with attaching punctuation, or with a space, get none.
+        for words in [", then", ". Next", "'s fine", "’s fine", "!", "%", ") and", " next"] {
+            XCTAssertEqual(InsertionSpacing.prefix(for: words, after: memory, now: after), "", words)
+        }
+        XCTAssertEqual(InsertionSpacing.prefix(for: "", after: memory, now: after), "")
+    }
+
+    func testSpacingNeverGuessesAboutAFieldThatChanged() {
+        let after = FieldSnapshot(characters: 5, selectionLocation: 5, selectionLength: 0)
+        let memory = InsertionMemory(inserted: "Done.", after: after)
+        // Typed or deleted since (length), caret moved, text selected, or a field that didn't answer.
+        XCTAssertEqual(InsertionSpacing.prefix(for: "Next", after: memory, now: .init(characters: 6, selectionLocation: 6, selectionLength: 0)), "")
+        XCTAssertEqual(InsertionSpacing.prefix(for: "Next", after: memory, now: .init(characters: 5, selectionLocation: 2, selectionLength: 0)), "")
+        XCTAssertEqual(InsertionSpacing.prefix(for: "Next", after: memory, now: .init(characters: 5, selectionLocation: 0, selectionLength: 5)), "")
+        XCTAssertEqual(InsertionSpacing.prefix(for: "Next", after: memory, now: .init()), "")
+        XCTAssertEqual(InsertionSpacing.prefix(for: "Next", after: memory, now: nil), "")
+        XCTAssertEqual(InsertionSpacing.prefix(for: "Next", after: nil, now: after), "")
+        // Within's own last character was a space: nothing more to add.
+        let spaced = FieldSnapshot(characters: 6, selectionLocation: 6, selectionLength: 0)
+        let endsInSpace = InsertionMemory(inserted: "Done. ", after: spaced)
+        XCTAssertNotNil(endsInSpace)
+        XCTAssertEqual(InsertionSpacing.prefix(for: "Next", after: endsInSpace, now: spaced), "")
+    }
+
+    func testSpacingMemoryNeedsTheCaretRightAfterTheWords() {
+        let before = FieldSnapshot(characters: 20, selectionLocation: 20, selectionLength: 0)
+        XCTAssertNotNil(InsertionMemory.proven(inserted: "Done.", before: before, after: .init(characters: 25, selectionLocation: 25, selectionLength: 0)))
+        // The count grew by the words, but the caret went elsewhere, or the starting selection wasn't known.
+        XCTAssertNil(InsertionMemory.proven(inserted: "Done.", before: before, after: .init(characters: 25, selectionLocation: 6, selectionLength: 0)))
+        XCTAssertNil(InsertionMemory.proven(inserted: "Done.", before: .init(characters: 20), after: .init(characters: 25, selectionLocation: 25, selectionLength: 0)))
+        // A replaced selection: the caret lands after the words from the selection's start.
+        XCTAssertNotNil(InsertionMemory.proven(inserted: "Done.", before: .init(characters: 20, selectionLocation: 2, selectionLength: 3),
+                                               after: .init(characters: 22, selectionLocation: 7, selectionLength: 0)))
+        // Claude's empty message box, one empty paragraph: (1, {0,0}) becomes (5, {5,0}).
+        XCTAssertNotNil(InsertionMemory.proven(inserted: "Done.", before: .init(characters: 1, selectionLocation: 0, selectionLength: 0),
+                                               after: .init(characters: 5, selectionLocation: 5, selectionLength: 0)))
+    }
+
+    func testInsertionMemoryNeedsALengthAndACollapsedCaret() {
+        XCTAssertNil(InsertionMemory(inserted: "Done.", after: .init(characters: nil, selectionLocation: 5, selectionLength: 0)))
+        XCTAssertNil(InsertionMemory(inserted: "Done.", after: .init(characters: 5, selectionLocation: nil, selectionLength: nil)))
+        XCTAssertNil(InsertionMemory(inserted: "Done.", after: .init(characters: 5, selectionLocation: 0, selectionLength: 5)))
+        XCTAssertNil(InsertionMemory(inserted: "", after: .init(characters: 5, selectionLocation: 5, selectionLength: 0)))
+        // A snapshot that can't hold the words just written (stale, or a field reporting placeholder values) is refused.
+        XCTAssertNil(InsertionMemory(inserted: "Done.", after: .init(characters: 0, selectionLocation: 0, selectionLength: 0)))
+        XCTAssertNil(InsertionMemory(inserted: "Done.", after: .init(characters: 9, selectionLocation: 3, selectionLength: 0)))
+        XCTAssertNil(InsertionMemory(inserted: "Done.", after: .init(characters: 5, selectionLocation: 7, selectionLength: 0)))
+        XCTAssertNotNil(InsertionMemory(inserted: "Done.", after: .init(characters: 12, selectionLocation: 9, selectionLength: 0)))
+    }
 }
