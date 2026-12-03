@@ -33,6 +33,7 @@ Sources/WithinApp/DictionaryStore.swift
 Sources/WithinApp/DictionaryView.swift
 Sources/WithinApp/HistoryStore.swift
 Sources/WithinApp/HistoryView.swift
+Sources/WithinApp/InsertionProbe.swift
 Sources/WithinApp/SettingsView.swift
 Sources/WithinApp/SettingsWindow.swift
 Sources/WithinApp/CaptureEngine.swift
@@ -82,6 +83,7 @@ Sources/WithinCore/PersonalDictionary.swift
 Sources/WithinCore/SessionState.swift
 Sources/WithinCore/ShortcutGesture.swift
 Sources/WithinCore/UpdateCheck.swift
+Sources/WithinCore/WriteVerification.swift
 THIRD_PARTY_NOTICES.md
 Tests/AudioBufferStress/main.c
 Tests/Tooling/test_publication.py

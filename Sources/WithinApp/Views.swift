@@ -716,29 +716,33 @@ struct RecoveryView: View {
 }
 
 struct PillView: View {
-    static let width: CGFloat = 300
+    static let width: CGFloat = 340
     static let height: CGFloat = 52
     @ObservedObject var model: AppModel
     @State private var levels: [CGFloat] = []
     private let ink = Color(nsColor: NSColor(srgbRed: 0.075, green: 0.075, blue: 0.078, alpha: 1))
     private let mint = Color(nsColor: NSColor(srgbRed: 0.58, green: 0.80, blue: 0.72, alpha: 1))
+    private let amber = Color(nsColor: NSColor(srgbRed: 0.96, green: 0.74, blue: 0.40, alpha: 1))
+    /// While listening, a known reason Within won't type into the app in front replaces "Listening".
     private var status: String {
-        model.phase == .recording ? (model.audioFlowing ? "Listening" : "Starting mic…") : model.phase == .preparing ? "Preparing…" : "Finishing…"
+        model.phase == .recording ? (model.audioFlowing ? model.typingHint ?? "Listening" : "Starting mic…") : model.phase == .preparing ? "Preparing…" : "Finishing…"
     }
     var body: some View {
         HStack(spacing: 12) {
             if model.phase == .recording && model.audioFlowing {
-                LevelBars(levels: levels.isEmpty ? LevelBars.seed(Double(model.level)) : levels, color: mint)
+                LevelBars(levels: levels.isEmpty ? LevelBars.seed(Double(model.level)) : levels, color: model.typingHint == nil ? mint : amber)
                     .accessibilityElement().accessibilityLabel("Microphone level")
                     .accessibilityValue("\(Int(model.level * 100)) percent")
             } else {
                 ProgressView().controlSize(.small).tint(.white).frame(width: 60)
             }
-            Text(status).font(.system(size: 13, weight: .medium)).lineLimit(1)
+            Text(status).font(.system(size: 13, weight: .medium)).lineLimit(1).layoutPriority(1)
+                .help(model.phase == .recording && model.typingHint != nil ? AppModel.typingHintSpoken : "")
             Spacer(minLength: 4)
             if model.phase == .recording && model.audioFlowing {
                 Text(String(format: "%d:%02d", Int(model.elapsed) / 60, Int(model.elapsed) % 60))
                     .font(.system(size: 13, weight: .medium).monospacedDigit()).foregroundStyle(.white.opacity(0.6))
+                    .lineLimit(1).fixedSize()
             }
             if model.phase == .recording {
                 Button(action: model.stop) {

@@ -1,0 +1,176 @@
+import AppKit
+import ApplicationServices
+import WithinCore
+
+/// Developer probe: after a delay, finds the text field in the app in front the way dictation does and reports
+/// content-free facts (roles, error codes, timings, lengths and selections, never text). With `write`, it types a
+/// fixed marker into that field and records whether the field changed. Run it as the bundle so Accessibility is
+/// Within's and the app in front stays in front:
+/// `open -g -W -n Within.app --args --insertion-probe <delay-seconds> <out.json> [write|type|prompt]`
+@MainActor
+func insertionProbe() async {
+    let args = CommandLine.arguments
+    guard let index = args.firstIndex(of: "--insertion-probe"), args.count > index + 2, let delay = Double(args[index + 1]) else {
+        print("Usage: Within --insertion-probe delay-seconds output-json [write|type|prompt]"); exit(2)
+    }
+    let output = URL(fileURLWithPath: args[index + 2])
+    let write = args.count > index + 3 && args[index + 3] == "write"
+    let typeMode = args.count > index + 3 && args[index + 3] == "type"
+    // Without permission, ask macOS to list Within under Accessibility so the owner can switch it on.
+    if args.count > index + 3, args[index + 3] == "prompt", !AXIsProcessTrusted() {
+        _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+    }
+    try? await Task.sleep(for: .seconds(delay))
+    let clock = ContinuousClock(), started = clock.now
+    func milliseconds() -> Int { Int(started.duration(to: clock.now) / .milliseconds(1)) }
+    var report: [String: Any] = ["probe": "insertion", "trusted": AXIsProcessTrusted(), "write": write, "type": typeMode,
+                                 "os": ProcessInfo.processInfo.operatingSystemVersionString]
+    guard let app = NSWorkspace.shared.frontmostApplication else {
+        report["error"] = "no_front_app"; try? writeReport(report, to: output); exit(1)
+    }
+    let axApp = AXUIElementCreateApplication(app.processIdentifier)
+    report["frontBundleID"] = app.bundleIdentifier ?? ""
+    report["chromium"] = ChromiumApps.contains(app)
+    report["electron"] = app.bundleURL.map { FileManager.default.fileExists(atPath: $0.appendingPathComponent("Contents/Frameworks/Electron Framework.framework").path) } ?? false
+    report["focusErrorBeforeWake"] = focusError(axApp)
+
+    var attempts: [[String: Any]] = []
+    var found: (target: AccessibilityTarget, canReplaceSelection: Bool)?
+    // As in delivery: a field found after the first attempt must be in the window that was focused at the start.
+    let startWindow = AccessibilityTarget.focusedWindow(of: app)
+    while found == nil, milliseconds() < 5000 {
+        // Only the app that was in front when the probe started; it never writes anywhere else.
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else { report["error"] = "front_changed"; break }
+        switch AccessibilityTarget.capture(expected: app, allowUnsupported: true) {
+        case .success(let destination): found = destination; attempts.append(["ms": milliseconds(), "result": "found"])
+        case .failure(.blocked(let reason)):
+            var attempt: [String: Any] = ["ms": milliseconds(), "result": reason.rawValue, "focusError": focusError(axApp),
+                                          "windowReadable": AccessibilityTarget.focusedWindow(of: app) != nil,
+                                          "mayStillBeWaking": ChromiumApps.mayStillBeWaking(app, within: AppModel.chromiumCaptureWindow)]
+            if let element = focusedElement(axApp) { attempt.merge(ancestry(element)) { a, _ in a } }
+            attempts.append(attempt)
+        case .failure(.noFocus):
+            attempts.append(["ms": milliseconds(), "result": "noFocus", "focusError": focusError(axApp),
+                             "windowReadable": AccessibilityTarget.focusedWindow(of: app) != nil,
+                             "mayStillBeWaking": ChromiumApps.mayStillBeWaking(app, within: AppModel.chromiumCaptureWindow)])
+        case .failure(.unresponsive): attempts.append(["ms": milliseconds(), "result": "unresponsive"])
+        }
+        if found == nil { try? await Task.sleep(for: .milliseconds(100)) }
+    }
+    report["attempts"] = Array(attempts.prefix(60))
+    report["wakeResult"] = ChromiumApps.wakeResult(app).map { Int($0.rawValue) } ?? NSNull()
+    report["focusErrorAfter"] = focusError(axApp)
+    if let candidate = found, attempts.count > 1, startWindow.map({ !CFEqual($0, candidate.target.window) }) ?? true {
+        report["error"] = "window_changed"; candidate.target.stopObserving(); found = nil
+    }
+    if let found {
+        let target = found.target
+        report["role"] = string(target.element, kAXRoleAttribute) ?? ""
+        report["subrole"] = string(target.element, kAXSubroleAttribute) ?? ""
+        report["canReplaceSelection"] = found.canReplaceSelection
+        report["checksWrites"] = target.checksWrites
+        report["typesInstead"] = target.typesInstead
+        report["identity"] = identity(target.element)
+        let before = target.snapshot() ?? FieldSnapshot()
+        report["before"] = describe(before)
+        if typeMode {
+            // Exactly what delivery runs in a Chromium-based app.
+            let writeStarted = clock.now
+            let result = await target.insertChecked("Within probe ") { true }
+            report["outcome"] = "\(result)"
+            report["insertMs"] = Int(writeStarted.duration(to: clock.now) / .milliseconds(1))
+            report["after"] = describe(target.snapshot() ?? FieldSnapshot())
+        } else if write {
+            let marker = "Within probe "
+            let writeStarted = clock.now
+            report["writeAccepted"] = target.replaceSelection(with: marker)
+            var timeline: [[String: Any]] = []
+            var check = WriteCheck.unchanged
+            for _ in 0..<40 {
+                try? await Task.sleep(for: .milliseconds(25))
+                let after = target.snapshot() ?? FieldSnapshot()
+                check = WriteVerification.check(before: before, after: after, insertedLength: marker.utf16.count)
+                timeline.append(["ms": Int(writeStarted.duration(to: clock.now) / .milliseconds(1)), "check": "\(check)"].merging(describe(after)) { a, _ in a })
+            }
+            report["timeline"] = timeline
+            report["check"] = "\(check)"
+            report["firstConfirmedMs"] = timeline.first { $0["check"] as? String == "confirmed" }?["ms"] ?? NSNull()
+        }
+        target.stopObserving()
+    }
+    do { try writeReport(report, to: output); print("Insertion probe written."); exit(0) }
+    catch { print("Couldn't write the probe report."); exit(1) }
+}
+
+@MainActor
+private func focusError(_ app: AXUIElement) -> Int {
+    var value: CFTypeRef?
+    AXUIElementSetMessagingTimeout(app, 0.25)
+    return Int(AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &value).rawValue)
+}
+
+@MainActor
+private func string(_ element: AXUIElement, _ attribute: String) -> String? {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success, let value,
+          CFGetTypeID(value) == CFStringGetTypeID() else { return nil }
+    return value as? String
+}
+
+private func describe(_ snapshot: FieldSnapshot) -> [String: Any] {
+    ["characters": snapshot.characters ?? NSNull(), "selectionLocation": snapshot.selectionLocation ?? NSNull(),
+     "selectionLength": snapshot.selectionLength ?? NSNull()]
+}
+
+@MainActor
+private func focusedElement(_ app: AXUIElement) -> AXUIElement? {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &value) == .success, let value,
+          CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+    return (value as! AXUIElement)
+}
+
+/// Roles only, from the focused element up to its window: what the secure-field check walks.
+@MainActor
+private func ancestry(_ element: AXUIElement) -> [String: Any] {
+    var roles: [String] = []
+    var cursor: AXUIElement? = element
+    var settable = DarwinBoolean(false)
+    let selectedSettable = AXUIElementIsAttributeSettable(element, kAXSelectedTextAttribute as CFString, &settable) == .success && settable.boolValue
+    while let node = cursor, roles.count < 65 {
+        let role = string(node, kAXRoleAttribute) ?? "?"
+        let subrole = string(node, kAXSubroleAttribute)
+        roles.append(subrole.map { "\(role)/\($0)" } ?? role)
+        if role == kAXWindowRole || role == kAXApplicationRole { break }
+        var parent: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(node, kAXParentAttribute as CFString, &parent) == .success, let parent,
+              CFGetTypeID(parent) == AXUIElementGetTypeID() else { roles.append("<no parent>"); break }
+        cursor = (parent as! AXUIElement)
+    }
+    return ["focusedRole": roles.first ?? "", "depthToWindow": roles.count - 1, "ancestry": roles.joined(separator: " > "),
+            "selectedTextSettable": selectedSettable]
+}
+
+/// Non-content facts that tell one kind of field from another: DOM classes and id, and how many web areas
+/// (pages or embedded frames) sit above the element.
+@MainActor
+private func identity(_ element: AXUIElement) -> [String: Any] {
+    var classes: CFTypeRef?
+    let classList = AXUIElementCopyAttributeValue(element, "AXDOMClassList" as CFString, &classes) == .success ? (classes as? [String]) ?? [] : []
+    let domID = string(element, "AXDOMIdentifier") ?? ""
+    var webAreas = 0, cursor: AXUIElement? = element, depth = 0
+    while let node = cursor, depth < 80 {
+        if string(node, kAXRoleAttribute) == "AXWebArea" { webAreas += 1 }
+        var parent: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(node, kAXParentAttribute as CFString, &parent) == .success, let parent,
+              CFGetTypeID(parent) == AXUIElementGetTypeID() else { break }
+        cursor = (parent as! AXUIElement); depth += 1
+    }
+    var names: CFArray?
+    AXUIElementCopyAttributeNames(element, &names)
+    var highest: CFTypeRef?
+    let highestIsSelf = AXUIElementCopyAttributeValue(element, "AXHighestEditableAncestor" as CFString, &highest) == .success
+        && highest.map { CFGetTypeID($0) == AXUIElementGetTypeID() && CFEqual($0, element) } == true
+    return ["domClassList": classList, "domIdentifier": domID, "webAreaAncestors": webAreas, "highestEditableIsSelf": highestIsSelf,
+            "attributeNames": (names as? [String]) ?? []]
+}

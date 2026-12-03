@@ -181,7 +181,27 @@ final class AppModel: ObservableObject {
     private var shortcutActivationID: UUID?
     private var shortcutRegistrationPending = false
     private var target: AccessibilityTarget?
-    private var initialBlock: RecoveryReason?
+    private var initialBlock: RecoveryReason? { didSet { updateTypingHint() } }
+    /// A Chromium-based app builds its accessibility tree only after Within asks, so its text field can appear a
+    /// moment after dictation starts. Capture is retried while that same app stays in front, until the deadline.
+    private var pendingCapture: PendingCapture? {
+        didSet { updateTypingHint(); if pendingCapture == nil { stopInputWatch() } }
+    }
+    private struct PendingCapture {
+        let app: NSRunningApplication
+        /// The app's focused window at the start: a field found later must be in it.
+        let window: AXUIElement
+        let deadline: ContinuousClock.Instant
+    }
+    /// A click in another app, or a key that can move focus, ends the wait, so a field reached meanwhile is never adopted.
+    private var inputWatch: Any?
+    /// A qualifying click or key happened since the shortcut, so no field found later may be adopted.
+    private var focusMayHaveMoved = false
+    /// The app that was in front when no field could be used, for the recovery explanation.
+    private var blockedAppName: String?
+    private var nextCaptureAttempt = ContinuousClock.now
+    /// Shown in the recording pill once Within knows it won't type into the app in front.
+    @Published private(set) var typingHint: String?
     private var forcedRecovery: String?
     private var trial = InsertionTrial()
     private var worker: Task<Void, Never>?
@@ -543,6 +563,8 @@ final class AppModel: ObservableObject {
         guard !isRecordingNote else { refuseDictationDuringNote(); return }
         guard !meetings.isOpen else { refuseDictationDuringMeeting(); return }
         let requestedAt = ContinuousClock.now
+        // The destination is the app in front at the shortcut itself, before permission or device checks take time.
+        let frontAtShortcut = NSWorkspace.shared.frontmostApplication
         let recognitionDelay = eventUptime.map { ProcessInfo.processInfo.systemUptime - $0 }
         if !previewMode {
             refreshCapturePermissions(mayRegisterShortcut: !fromShortcut)
@@ -563,28 +585,45 @@ final class AppModel: ObservableObject {
         startupDiagnostics.begin(trigger: fromShortcut ? (mode == .hold ? .holdShortcut : .tapShortcut) : .control,
             practice: practice, at: requestedAt, recognitionDelay: recognitionDelay)
         startupDiagnostics.mark(.permissionsReady)
-        target?.stopObserving(); target = nil; initialBlock = nil; forcedRecovery = nil
+        target?.stopObserving(); target = nil; initialBlock = nil; pendingCapture = nil; blockedAppName = nil; forcedRecovery = nil
         pasteChosenForSession = false
         fromHoldShortcut = fromShortcut && mode == .hold
         audioFlowing = false
         if !practice {
-            switch AccessibilityTarget.capture(allowUnsupported: compatibilityPaste) {
+            let front = frontAtShortcut
+            let chromium = front.map { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier && ChromiumApps.contains($0) } ?? false
+            // Watch for clicks and focus keys from before the first AX query, so a move during capture is seen too.
+            let watching = chromium && startInputWatch()
+            let result = AccessibilityTarget.capture(expected: front, allowUnsupported: compatibilityPaste)
+            // Only an Electron app Within has just woken, still building its tree, may answer slowly or with no focus.
+            let waking = chromium && front.map { ChromiumApps.mayStillBeWaking($0, within: Self.chromiumCaptureWindow) } == true
+            switch result {
             case .success(let destination):
                 target = destination.target
                 pasteChosenForSession = compatibilityPaste && !destination.canReplaceSelection
-            case .failure(.unresponsive):
+            case .failure(.unresponsive) where !waking:
                 message = "The app took too long to check the text field. Try again or use Practice in Within."
                 startupDiagnostics.finish()
                 announce(message); notify(); showMain?(); return
             case .failure(.blocked(.secureField)):
                 startupDiagnostics.finish()
                 message = "Dictation is unavailable in protected fields."; announce(message); return
-            case .failure(.blocked(let reason)):
-                initialBlock = reason
+            case .failure(let failure):
+                if case .blocked(let reason) = failure { initialBlock = reason } else { initialBlock = .noTextField }
+                blockedAppName = front?.processIdentifier != ProcessInfo.processInfo.processIdentifier ? front?.localizedName : nil
+                // Wait for a field only while an Electron app that Within has just woken is still building its tree: it
+                // answers "no value" for focus, explicitly, and its focused window is known. Otherwise never wait.
+                // A timeout never starts it: only the capture's own "nothing focused" answer does.
+                if case .noFocus = failure, waking, watching, !focusMayHaveMoved, let front,
+                   AccessibilityTarget.focusError(of: front) == .noValue, let window = AccessibilityTarget.focusedWindow(of: front),
+                   let deadline = ChromiumApps.wakeDeadline(front, window: Self.chromiumCaptureWindow), deadline > .now {
+                    pendingCapture = PendingCapture(app: front, window: window, deadline: deadline)
+                }
             }
+            if pendingCapture == nil { stopInputWatch() }
         }
         startupDiagnostics.mark(.targetCaptured)
-        guard let id = session.begin() else { startupDiagnostics.finish(); return }
+        guard let id = session.begin() else { releaseTarget(); startupDiagnostics.finish(); return }
         meetingWatcher.captureStarted()
         isPracticeSession = practice
         stopDiagnostics.begin()
@@ -725,11 +764,13 @@ final class AppModel: ObservableObject {
                 }
                 if !audioFlowing, sampleCount > 0 {
                     startupDiagnostics.mark(.firstAudioObserved)
-                    audioFlowing = true; message = "Listening"; announce("Recording started"); playCue(start: true)
+                    audioFlowing = true; message = "Listening"; playCue(start: true)
+                    announce(typingHint == nil ? "Recording started" : "Recording started. \(Self.typingHintSpoken)")
                 }
                 if !audioFlowing, ContinuousClock.now >= started.advanced(by: .seconds(5)) { cancel(reason: "No audio arrived from the microphone. Check the selected input and try again.", cause: .noAudio); return }
                 if ContinuousClock.now >= nextSafetyCheck {
                     nextSafetyCheck = .now.advanced(by: .milliseconds(50))
+                    if retryPendingCapture(duringRecording: true) { return }
                     if fromHoldShortcut {
                         let chord = shortcut.chordState(dictationShortcut)
                         if gesture.poll(chordHeld: shortcut.isHeld(dictationShortcut)) == .stop {
@@ -796,6 +837,19 @@ final class AppModel: ObservableObject {
     @discardableResult private func deliver(_ result: DictionaryResult, id: UUID) async -> RecordingDeliveryOutcome {
         let text = result.text
         guard session.isCurrent(id), trial.begin(text: text) else { return .canceled }
+        // A short first dictation can end before a Chromium app's field appears: keep looking until the window closes.
+        while forcedRecovery == nil, target == nil, let pending = pendingCapture, ContinuousClock.now < pending.deadline {
+            if retryPendingCapture(duringRecording: false) {
+                // As during recording: words meant for a protected field are discarded, never shown.
+                trial.discard(); session.finish(id); releaseTarget()
+                message = "Dictation is unavailable in protected fields. Your words were discarded."; announce(message)
+                return .canceled
+            }
+            if target != nil || pendingCapture == nil { break }
+            try? await Task.sleep(for: .milliseconds(50))
+            guard session.isCurrent(id), !Task.isCancelled else { return .canceled }
+        }
+        pendingCapture = nil
         if forcedRecovery != nil { trial.recover(.targetUnavailable) }
         else if let initialBlock { trial.recover(initialBlock) }
         else if pasteChosenForSession, let target, trial.authorize(rechecked(target.evidence(forCompatibilityPaste: true))) {
@@ -805,7 +859,12 @@ final class AppModel: ObservableObject {
             forcedRecovery = detail
         }
         else if let target, trial.authorize(rechecked(target.evidence())) {
-            trial.completeWrite(confirmed: target.replaceSelection(with: text))
+            if !target.checksWrites { trial.completeWrite(confirmed: target.replaceSelection(with: text)) }
+            else {
+                let outcome = await target.insertChecked(text) { self.session.isCurrent(id) }
+                guard session.isCurrent(id), !Task.isCancelled else { return .canceled }
+                apply(outcome)
+            }
         } else if target == nil { trial.recover(.targetUnavailable) }
         // Stamped before history or recovery presentation, so it measures the write or the decision not to write.
         deliveryDiagnostics.mark(.delivered)
@@ -822,7 +881,7 @@ final class AppModel: ObservableObject {
             if case .recovery(let reason) = trial.phase { recoveryReason = reason }
             else { recoveryReason = .uncertainWrite }
             lastErrorCode = recoveryReason?.rawValue ?? "insertion_unconfirmed"
-            recoveryDetail = forcedRecovery ?? recoveryReason?.explanation ?? "Your words are ready for review."
+            recoveryDetail = forcedRecovery ?? recoveryReason.map(recoveryExplanation) ?? "Your words are ready for review."
             message = "Your words are here."; notify(); showRecovery?(); announce("Your dictation is ready for review")
             return .recovery
         }
@@ -842,7 +901,25 @@ final class AppModel: ObservableObject {
             try? await Task.sleep(for: .milliseconds(180))
             guard session.isCurrent(id), phase == .recovery, recoveryActionEpoch == epoch else { returning = false; return }
             if restored, trial.authorize(target.evidence(ignoreFocusHistory: true), explicitReturn: true) {
-                trial.completeWrite(confirmed: target.replaceSelection(with: pendingText))
+                if !target.checksWrites { trial.completeWrite(confirmed: target.replaceSelection(with: pendingText)) }
+                // The same checked delivery as dictation; Claude's field drops a plain write and would lose the words.
+                // Without a focus watcher, a move away and back between checks would go unnoticed, so it waits.
+                else if !target.resumeObserving() { trial.writeNotApplied(.targetUnavailable) }
+                else {
+                    let outcome = await target.insertChecked(pendingText) { self.session.isCurrent(id) && self.recoveryActionEpoch == epoch }
+                    guard session.isCurrent(id) else { returning = false; return }
+                    // A lock or sleep meanwhile stopped it: nothing sent offers Return again; anything sent is uncertain.
+                    if recoveryActionEpoch != epoch, case .notApplied = outcome { apply(.notApplied(.focusChanged)) } else { apply(outcome) }
+                    if recoveryActionEpoch != epoch {
+                        if case .recovery(let reason) = trial.phase { recoveryReason = reason; recoveryDetail = recoveryExplanation(reason) }
+                        if trial.phase == .inserted {
+                            let words = pendingText, original = session.originalTranscription, changes = session.dictionaryChanges
+                            discard(); recordHistory(words, original: nil, practice: isPracticeSession)
+                            if let original { keepLastDictationChange(original: original, changes: changes, sessionID: id) }
+                        }
+                        return
+                    }
+                }
             } else { trial.recover(.targetUnavailable) }
             returning = false
             if trial.phase == .inserted {
@@ -852,7 +929,7 @@ final class AppModel: ObservableObject {
                 if let original { keepLastDictationChange(original: original, changes: changes, sessionID: id) }
             }
             else {
-                if case .recovery(let reason) = trial.phase { recoveryReason = reason; recoveryDetail = reason.explanation }
+                if case .recovery(let reason) = trial.phase { recoveryReason = reason; recoveryDetail = recoveryExplanation(reason) }
                 showRecovery?()
             }
         }
@@ -878,7 +955,112 @@ final class AppModel: ObservableObject {
         session.cancel(); trial.discard(); releaseTarget(); recoveryReason = nil; recoveryDetail = ""
         dismissRecovery?(); message = "Ready when you are."; notify()
     }
-    private func releaseTarget() { target?.stopObserving(); target = nil }
+    private func releaseTarget() {
+        // The reason goes first, so clearing the wait can't briefly show or announce a warning.
+        initialBlock = nil; blockedAppName = nil; target?.stopObserving(); target = nil; pendingCapture = nil
+    }
+
+    /// Maps a checked delivery onto the trial. Nothing written keeps the specific reason, so a focus change still offers Return.
+    private func apply(_ outcome: CheckedInsert) {
+        switch outcome {
+        case .confirmed: trial.completeWrite(confirmed: true)
+        case .uncertain: trial.completeWrite(confirmed: false)
+        case .notApplied(let reason): trial.writeNotApplied(reason)
+        }
+    }
+
+    /// Keys that move focus in a web page or form: Tab, Return, Enter, the arrows, Page Up and Page Down.
+    static let focusMovingKeys: Set<UInt16> = [48, 36, 76, 123, 124, 125, 126, 116, 121]
+
+    /// Returns whether the watch is in place; a wait for a field needs it.
+    @discardableResult private func startInputWatch() -> Bool {
+        focusMayHaveMoved = false
+        guard !previewMode else { return false }
+        if inputWatch != nil { return true }
+        inputWatch = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown]) { [weak self] event in
+            // Only whether a click happened or which key code was pressed; never the characters.
+            guard event.type != .keyDown || Self.focusMovingKeys.contains(event.keyCode) else { return }
+            MainActor.assumeIsolated { self?.focusMayHaveMoved = true; self?.pendingCapture = nil }
+        }
+        return inputWatch != nil
+    }
+    private func stopInputWatch() {
+        if let inputWatch { NSEvent.removeMonitor(inputWatch) }
+        inputWatch = nil
+    }
+
+    /// Long enough for an Electron app to build its accessibility tree after Within first asks.
+    static let chromiumCaptureWindow = Duration.seconds(4)
+
+    /// Looks again for a Chromium app's field while dictation runs: only the app that was in front at the start,
+    /// still in front, and only before the deadline. The field found is watched for focus changes from then on.
+    /// Returns true when a protected field turned up: during recording it has already canceled the recording.
+    @discardableResult
+    private func retryPendingCapture(duringRecording: Bool, now: Bool = false) -> Bool {
+        guard let pending = pendingCapture, now || ContinuousClock.now >= nextCaptureAttempt else { return false }
+        guard target == nil, !focusMayHaveMoved, ContinuousClock.now < pending.deadline,
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == pending.app.processIdentifier else { pendingCapture = nil; return false }
+        let result = AccessibilityTarget.capture(expected: pending.app, allowUnsupported: compatibilityPaste, budget: .milliseconds(200))
+        // Spaced from when this attempt ended, so a slow app can't keep the main thread busy back to back.
+        nextCaptureAttempt = .now.advanced(by: .milliseconds(150))
+        switch result {
+        case .success(let destination):
+            guard destination.target.application.processIdentifier == pending.app.processIdentifier,
+                  CFEqual(pending.window, destination.target.window), !focusMayHaveMoved, ContinuousClock.now < pending.deadline else {
+                destination.target.stopObserving(); pendingCapture = nil; return false
+            }
+            target = destination.target
+            pasteChosenForSession = compatibilityPaste && !destination.canReplaceSelection
+            pendingCapture = nil; initialBlock = nil
+        case .failure(.blocked(.secureField)):
+            // As at the start: a protected field is never dictated into, so the recording stops.
+            if duringRecording { cancel(reason: "Dictation is unavailable in protected fields. Recording canceled.", cause: .secureInput); return true }
+            pendingCapture = nil
+            return true
+        case .failure(.blocked(.permissionRequired)):
+            initialBlock = .permissionRequired; pendingCapture = nil
+        case .failure(.blocked(let reason)):
+            // The tree is up and focus is on something else: the user's focus isn't in a text field.
+            if reason != .noTextField { initialBlock = reason; pendingCapture = nil }
+        case .failure(.noFocus):
+            break
+        case .failure(.unresponsive):
+            nextCaptureAttempt = .now.advanced(by: .milliseconds(300))
+        }
+        return false
+    }
+
+    /// The reason in words, naming the app when Within knows it and saying what to do next.
+    private func recoveryExplanation(_ reason: RecoveryReason) -> String {
+        let app = target?.appName ?? blockedAppName
+        switch reason {
+        case .noTextField:
+            return app.map { "Within couldn’t find a text field in \($0) when you started. Click into the text box, then try again." }
+                ?? reason.explanation
+        case .notAccepted:
+            return app.map { "Within couldn’t type into \($0) this time, so nothing was typed there." } ?? reason.explanation
+        default:
+            return reason.explanation
+        }
+    }
+
+    private func updateTypingHint() {
+        let hint: String?
+        if pendingCapture != nil || target != nil { hint = nil }
+        else {
+            switch initialBlock {
+            case nil: hint = nil
+            case .noTextField?: hint = "No text field"
+            // The recovery window names the reason, such as missing Accessibility access; the pill stays short.
+            default: hint = "Can’t type here"
+            }
+        }
+        guard typingHint != hint else { return }
+        typingHint = hint
+        // Said once when it appears mid-recording; a hint known at the start is part of "Recording started".
+        if hint != nil, phase == .recording, audioFlowing { announce(Self.typingHintSpoken) }
+    }
+    static let typingHintSpoken = "Within can’t type into this app. Your words will wait in Within."
 
     // MARK: Original transcription
 
@@ -2032,6 +2214,8 @@ final class AppModel: ObservableObject {
             MainActor.assumeIsolated {
                 guard let self, let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
                 if let target = self.target, app.processIdentifier != target.application.processIdentifier { target.markFocusChanged() }
+                // Switching apps, even with Command-Tab, ends a wait for a field in the app that was in front.
+                if let pending = self.pendingCapture, app.processIdentifier != pending.app.processIdentifier { self.pendingCapture = nil }
                 // Switching to a text editor often immediately precedes the shortcut.
                 // Refresh the picker and login-item UI when Within becomes frontmost.
                 if app.processIdentifier == ProcessInfo.processInfo.processIdentifier { self.refreshPermissions() }
@@ -2315,8 +2499,11 @@ final class AppModel: ObservableObject {
             // The same step as a dictation result: with no dictionary in use, the words are unchanged.
             let id = session.begin()!; _ = session.recover(dictionaryMatcher.apply(to: words), id: id)
             recoveryReason = .focusChanged; recoveryDetail = RecoveryReason.focusChanged.explanation
-        } else if state == "recording" || state == "dictionary-recording" {
+        } else if state == "recording" || state == "dictionary-recording" || state.hasPrefix("recording-") {
             let id = session.begin()!; _ = session.recording(id); elapsed = 12; level = 0.45; audioFlowing = true
+            // The pill's warning once Within knows it won't type into the app in front.
+            initialBlock = ["recording-no-field": .noTextField, "recording-no-access": .permissionRequired,
+                            "recording-cant-type": .unknownSafety][state]
         }
         if meetings.isOpen {
             // A capturing meeting holds the session as each of its stretches does, transcribing while it drains.

@@ -12,33 +12,64 @@ final class AccessibilityTarget {
     let element: AXUIElement
     private var observer: AXObserver?
     private(set) var focusChanged = false
+    /// Chromium-based apps can report a direct write as done without applying it, so their writes are checked.
+    let checksWrites: Bool
+    /// The focused element's role at capture, such as AXTextArea. Not content.
+    let role: String?
+    /// A rich-text editor root in the app's top-level page: its own highest editable ancestor, with exactly one web
+    /// area above it. A text box inside an embedded frame, such as an interactive artifact, has a second web area.
+    let editorRoot: Bool
 
     var appName: String { application.localizedName ?? "Original app" }
 
+    /// Message boxes verified live to drop a direct write and accept typed text: Claude's (an AXTextArea in
+    /// com.anthropic.claudefordesktop). Typing goes nowhere else until a probe run validates another app.
+    static let typingApps: Set<String> = ["com.anthropic.claudefordesktop"]
+    /// Delivery types into this field instead of writing to it directly.
+    var typesInstead: Bool {
+        checksWrites && editorRoot && role == kAXTextAreaRole && application.bundleIdentifier.map(Self.typingApps.contains) == true
+    }
+
     private init(application: NSRunningApplication, app: AXUIElement,
-                 window: AXUIElement, element: AXUIElement) {
+                 window: AXUIElement, element: AXUIElement, checksWrites: Bool, role: String?, editorRoot: Bool) {
         self.application = application
         self.appElement = app
         self.window = window
         self.element = element
+        self.checksWrites = checksWrites
+        self.role = role
+        self.editorRoot = editorRoot
     }
 
-    static func capture(allowUnsupported: Bool = false) -> Result<(target: AccessibilityTarget, canReplaceSelection: Bool), TargetError> {
+    /// `expected` is the app that was in front at the shortcut; capture fails if another app is in front now.
+    static func capture(expected: NSRunningApplication? = nil, allowUnsupported: Bool = false,
+                        budget: Duration = .milliseconds(650)) -> Result<(target: AccessibilityTarget, canReplaceSelection: Bool), TargetError> {
         guard !IsSecureEventInputEnabled() else { return .failure(.blocked(.secureField)) }
         guard AXIsProcessTrusted() else { return .failure(.blocked(.permissionRequired)) }
         guard let app = NSWorkspace.shared.frontmostApplication,
               app.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
-            return .failure(.blocked(.targetUnavailable))
+            return .failure(.blocked(.noTextField))
         }
+        if let expected, expected.processIdentifier != app.processIdentifier { return .failure(.blocked(.focusChanged)) }
         let axApp = AXUIElementCreateApplication(app.processIdentifier)
-        let pass = AXReadPass()
+        let chromium = ChromiumApps.contains(app)
+        if chromium { ChromiumApps.wake(app, element: axApp) }
+        let pass = AXReadPass(deadline: .now.advanced(by: budget))
+        // Found nothing at the start: say so, rather than that a field went away.
         guard let focus = focusedPair(in: axApp, pass: pass) else {
-            return .failure(pass.stalled ? .unresponsive : .blocked(.targetUnavailable))
+            return .failure(pass.stalled ? .unresponsive : .noFocus)
         }
-        let target = AccessibilityTarget(application: app, app: axApp, window: focus.window, element: focus.element)
+        let role = pass.role(focus.element)
+        // Only a field that could be typed into needs the editor-root walk.
+        let typingCandidate = chromium && role == kAXTextAreaRole && app.bundleIdentifier.map(typingApps.contains) == true
+        let target = AccessibilityTarget(application: app, app: axApp, window: focus.window, element: focus.element,
+                                         checksWrites: chromium, role: role,
+                                         editorRoot: typingCandidate && pass.isTopLevelEditorRoot(focus.element))
         let evidence = target.evidence(focus: focus, pass: pass, ignoreFocusHistory: false, forCompatibilityPaste: false)
         guard !pass.stalled else { return .failure(.unresponsive) }
-        if let reason = evidence.blockReason, reason != .unsupported || !allowUnsupported { return .failure(.blocked(reason)) }
+        if let reason = evidence.blockReason, reason != .unsupported || !allowUnsupported {
+            return .failure(.blocked(reason == .targetUnavailable ? .noTextField : reason))
+        }
         // If an app cannot publish focus changes, Within refuses automatic insertion.
         guard target.startObserving(pass: pass) else { return .failure(pass.stalled ? .unresponsive : .blocked(.unsupported)) }
         guard !pass.stalled else { target.stopObserving(); return .failure(.unresponsive) }
@@ -93,6 +124,23 @@ final class AccessibilityTarget {
         return AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFString) == .success
     }
 
+    /// The field's length and selection, never its text. Empty when the app doesn't report them; nil when it didn't
+    /// answer in time, which is not the same as not supporting them.
+    func snapshot() -> FieldSnapshot? {
+        let pass = AXReadPass(deadline: .now.advanced(by: .milliseconds(250)))
+        var snapshot = FieldSnapshot()
+        var count: CFTypeRef?
+        if pass.request(element, { AXUIElementCopyAttributeValue(element, kAXNumberOfCharactersAttribute as CFString, &count) }) == .success,
+           let count, CFGetTypeID(count) == CFNumberGetTypeID() { snapshot.characters = (count as! NSNumber).intValue }
+        var selection: CFTypeRef?
+        var range = CFRange()
+        if pass.request(element, { AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &selection) }) == .success,
+           let selection, CFGetTypeID(selection) == AXValueGetTypeID(), AXValueGetValue(selection as! AXValue, .cfRange, &range) {
+            snapshot.selectionLocation = range.location; snapshot.selectionLength = range.length
+        }
+        return pass.stalled ? nil : snapshot
+    }
+
     func restoreOriginalTarget() -> Bool {
         stopObserving()
         let pass = AXReadPass()
@@ -107,6 +155,18 @@ final class AccessibilityTarget {
     }
 
     func markFocusChanged() { focusChanged = true }
+
+    /// After an explicit Return has refocused the field, watch it again so typing stops if focus moves.
+    @discardableResult func resumeObserving() -> Bool {
+        stopObserving(); focusChanged = false
+        return startObserving(pass: AXReadPass(deadline: .now.advanced(by: .milliseconds(250))))
+    }
+
+    /// The app's focused window, readable before an Electron app's web content tree is.
+    static func focusedWindow(of app: NSRunningApplication) -> AXUIElement? {
+        let element = AXUIElementCreateApplication(app.processIdentifier)
+        return AXReadPass(deadline: .now.advanced(by: .milliseconds(150))).element(element, kAXFocusedWindowAttribute)
+    }
 
     func stopObserving() {
         guard let observer else { return }
@@ -164,8 +224,9 @@ final class AXReadPass {
         guard let role = string(element, kAXRoleAttribute),
               [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(role) else { return nil }
         var cursor: AXUIElement? = element
-        // Inspect non-content ancestors too; never ask for AXValue or AXSelectedText.
-        for depth in 0..<16 {
+        // Inspect non-content ancestors too; never ask for AXValue or AXSelectedText. Web pages nest deeply:
+        // Claude's message box sits 34 levels below its window, so the walk allows 64 before giving up as unknown.
+        for depth in 0..<64 {
             guard let node = cursor else { return nil }
             let nodeRole = depth == 0 ? role : string(node, kAXRoleAttribute)
             var value: CFTypeRef?
@@ -177,6 +238,22 @@ final class AXReadPass {
             cursor = self.element(node, kAXParentAttribute)
         }
         return nil
+    }
+
+    func role(_ element: AXUIElement) -> String? { string(element, kAXRoleAttribute) }
+
+    /// The element is its own highest editable ancestor (a rich-text editor root, not a form field inside one) and
+    /// exactly one web area sits above it (the top-level page, not an embedded frame). Roles only, never content.
+    func isTopLevelEditorRoot(_ target: AXUIElement) -> Bool {
+        guard let highest = element(target, "AXHighestEditableAncestor"), CFEqual(highest, target) else { return false }
+        var webAreas = 0, cursor: AXUIElement? = target
+        for _ in 0..<80 {
+            guard let node = cursor else { break }
+            if string(node, kAXRoleAttribute) == "AXWebArea" { webAreas += 1 }
+            if webAreas > 1 || stalled { return false }
+            cursor = element(node, kAXParentAttribute)
+        }
+        return webAreas == 1 && !stalled
     }
 
     func element(_ element: AXUIElement, _ attribute: String) -> AXUIElement? {
@@ -196,5 +273,192 @@ final class AXReadPass {
 
 enum TargetError: Error {
     case blocked(RecoveryReason)
+    /// The app answered, and nothing in it is focused.
+    case noFocus
     case unresponsive
+}
+
+/// Electron apps and Chromium browsers. They build their accessibility tree only once an assistive app asks,
+/// so until then they report no focused text field, and they can accept a direct write without applying it.
+@MainActor
+enum ChromiumApps {
+    private static var known: [URL: Bool] = [:]
+    /// When Within first set Electron's switch on each launch, and what the app answered.
+    private static var woken: [String: (at: ContinuousClock.Instant, result: AXError)] = [:]
+
+    /// One launch of one app; a relaunch or a reused process ID starts fresh.
+    private static func key(_ app: NSRunningApplication) -> String {
+        "\(app.processIdentifier)-\(app.launchDate?.timeIntervalSinceReferenceDate ?? 0)"
+    }
+
+    /// True only shortly after Within itself switched on an Electron app's tree, while it may still be building.
+    /// Chrome answers that the switch is unsupported, so its tree is never expected to appear.
+    static func mayStillBeWaking(_ app: NSRunningApplication, within window: Duration) -> Bool {
+        guard let wake = woken[key(app)], wake.result != .attributeUnsupported else { return false }
+        return wake.at.duration(to: .now) < window
+    }
+    static func wakeResult(_ app: NSRunningApplication) -> AXError? { woken[key(app)]?.result }
+    /// When the window for finding a field after this launch's wake-up closes; a later shortcut never extends it.
+    static func wakeDeadline(_ app: NSRunningApplication, window: Duration) -> ContinuousClock.Instant? {
+        woken[key(app)].map { $0.at.advanced(by: window) }
+    }
+
+    /// Recognized by the renderer helper that every Chromium-based bundle ships, for Electron directly in
+    /// Contents/Frameworks and for browsers inside their framework's Helpers folder.
+    static func contains(_ app: NSRunningApplication) -> Bool {
+        // A verified app counts whatever its bundle can be read as, so its writes are always checked.
+        if app.bundleIdentifier.map(AccessibilityTarget.typingApps.contains) == true { return true }
+        guard let bundle = app.bundleURL?.standardizedFileURL else { return false }
+        if let answer = known[bundle] { return answer }
+        let answer = ChromiumBundle.contains(bundle)
+        known[bundle] = answer
+        return answer
+    }
+
+    /// Sets Electron's documented switch for assistive apps, once per process. Chromium browsers don't
+    /// support it and answer that the attribute is unsupported, which changes nothing.
+    static func wake(_ app: NSRunningApplication, element: AXUIElement) {
+        let key = key(app)
+        guard woken[key] == nil else { return }
+        let pass = AXReadPass(deadline: .now.advanced(by: .milliseconds(150)))
+        let result = pass.request(element) { AXUIElementSetAttributeValue(element, "AXManualAccessibility" as CFString, kCFBooleanTrue) }
+        // Some Electron versions report a failure although the switch took effect; only a timeout asks again later.
+        if result != .cannotComplete { woken[key] = (.now, result) }
+    }
+}
+
+/// What a checked delivery into a Chromium-based app achieved.
+enum CheckedInsert: Equatable {
+    /// The field changed exactly as the words would change it.
+    case confirmed
+    /// Something was sent, but the field didn't show the expected change. The words may be there.
+    case uncertain
+    /// Nothing was sent, for this reason.
+    case notApplied(RecoveryReason)
+}
+
+extension AccessibilityTarget {
+    /// Delivery into a Chromium-based app. A field on the verified typing list gets typed text; any other gets a direct
+    /// write checked against its length and selection. A write that isn't confirmed is uncertain, never "nothing
+    /// typed", because a renderer may still apply it later.
+    func insertChecked(_ text: String, stillCurrent: () -> Bool) async -> CheckedInsert {
+        if let reason = evidence().blockReason { return .notApplied(reason) }
+        if typesInstead { return await typeChecked(text, stillCurrent: stillCurrent) }
+        guard let before = snapshot() else { return .notApplied(.unknownSafety) }
+        // The snapshot can take a moment: the destination must still be the same, immediately before the write.
+        if let reason = recheck(typing: false, stillCurrent: stillCurrent) { return .notApplied(reason) }
+        guard AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFString) == .success else { return .uncertain }
+        guard !before.isEmpty else { return .uncertain }
+        return await settle(before: before, length: text.utf16.count, window: .milliseconds(600), stillCurrent: stillCurrent) == .confirmed ? .confirmed : .uncertain
+    }
+
+    /// Types the words as keyboard text posted to this app alone. No clipboard. Never Return, Tab or Escape: text
+    /// with a line break or any other control code isn't typed, nor while the keyboard isn't a plain layout.
+    func typeChecked(_ text: String, stillCurrent: () -> Bool) async -> CheckedInsert {
+        guard Self.typeable(text) else { return .notApplied(.notAccepted) }
+        // A shortcut key still held would turn letters into commands; wait up to a second for release.
+        for _ in 0..<100 where Self.modifiersDown {
+            try? await Task.sleep(for: .milliseconds(10))
+            guard stillCurrent(), !Task.isCancelled else { return .notApplied(.notAccepted) }
+        }
+        guard !Self.modifiersDown, Self.plainKeyboardLayout else { return .notApplied(.notAccepted) }
+        if let reason = evidence().blockReason { return .notApplied(reason) }
+        guard let before = snapshot(), !before.isEmpty else { return .notApplied(.notAccepted) }
+        // Claude's empty message box counts its empty paragraph as one character; only this field gets that allowance.
+        let emptyParagraph = typesInstead
+        // A private event source keeps the keyboard's live modifier state out of the typed events. Virtual key 0
+        // carries the characters; in Claude's message box Chromium inserts the Unicode string, as the live probe showed.
+        let source = CGEventSource(stateID: .privateState)
+        let pid = application.processIdentifier
+        var typed = 0
+        for chunk in Self.chunks(text) {
+            if let reason = recheck(typing: true, stillCurrent: stillCurrent) { return typed == 0 ? .notApplied(reason) : .uncertain }
+            guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
+                  let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) else { return typed == 0 ? .notApplied(.notAccepted) : .uncertain }
+            let units = Array(chunk.utf16)
+            down.flags = []; up.flags = []
+            down.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+            up.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+            down.postToPid(pid); up.postToPid(pid)
+            typed += units.count
+            try? await Task.sleep(for: .milliseconds(4))
+        }
+        // Keystrokes were sent; if the field doesn't show them, it may still be catching up. Never "nothing typed".
+        return await settle(before: before, length: typed, window: .milliseconds(450), emptyParagraph: emptyParagraph,
+                            stillCurrent: stillCurrent) == .confirmed ? .confirmed : .uncertain
+    }
+
+    /// Checks made immediately before each write or key event, slowest first so the quick ones are freshest:
+    /// the app's own focused element (a renderer's focus notification can lag), then the session, protected
+    /// input, modifiers and keyboard layout, the focus observer and the frontmost app.
+    /// Modifiers and the keyboard layout matter only to typed keys, not to a direct write.
+    private func recheck(typing: Bool, stillCurrent: () -> Bool) -> RecoveryReason? {
+        let focused = stillFocused()
+        if !stillCurrent() || Task.isCancelled { return .notAccepted }
+        if IsSecureEventInputEnabled() { return .secureField }
+        if typing && (Self.modifiersDown || !Self.plainKeyboardLayout) { return .notAccepted }
+        if !focused || focusChanged || application.isTerminated
+            || NSWorkspace.shared.frontmostApplication?.processIdentifier != application.processIdentifier { return .focusChanged }
+        return nil
+    }
+
+    /// Watches the field's length and selection until they show the words arrived or `window` passes. A Chromium
+    /// renderer applies a change a little after the event or write that caused it.
+    private func settle(before: FieldSnapshot, length: Int, window: Duration, emptyParagraph: Bool = false,
+                        stillCurrent: () -> Bool) async -> WriteCheck {
+        let deadline = ContinuousClock.now.advanced(by: window)
+        var latest = WriteCheck.unchanged
+        repeat {
+            try? await Task.sleep(for: .milliseconds(25))
+            guard stillCurrent(), !Task.isCancelled else { return .uncertain }
+            latest = WriteVerification.check(before: before, after: snapshot() ?? FieldSnapshot(), insertedLength: length,
+                                             emptyParagraphCountsAsOne: emptyParagraph)
+            if latest == .confirmed { return .confirmed }
+        } while ContinuousClock.now < deadline
+        return latest
+    }
+
+    /// The app still reports this element as focused. One quick request; a slow answer counts as moved.
+    private func stillFocused() -> Bool {
+        AXReadPass(deadline: .now.advanced(by: .milliseconds(100))).element(appElement, kAXFocusedUIElementAttribute).map { CFEqual($0, element) } ?? false
+    }
+
+    private static var modifiersDown: Bool {
+        !CGEventSource.flagsState(.combinedSessionState).intersection([.maskShift, .maskControl, .maskAlternate, .maskCommand, .maskSecondaryFn]).isEmpty
+    }
+
+    /// The current input source is positively a plain keyboard layout. An input method (Chinese, Japanese, Korean
+    /// and the like) may compose typed keys instead of inserting them, and an unreadable source counts as one.
+    static var plainKeyboardLayout: Bool {
+        guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
+              let raw = TISGetInputSourceProperty(source, kTISPropertyInputSourceType) else { return false }
+        return (Unmanaged<CFString>.fromOpaque(raw).takeUnretainedValue() as String) == (kTISTypeKeyboardLayout as String)
+    }
+
+    /// The app's focused element right now, or the AX error that came back instead. One quick request.
+    static func focusError(of app: NSRunningApplication) -> AXError {
+        let element = AXUIElementCreateApplication(app.processIdentifier)
+        var value: CFTypeRef?
+        AXUIElementSetMessagingTimeout(element, 0.15)
+        return AXUIElementCopyAttributeValue(element, kAXFocusedUIElementAttribute as CFString, &value)
+    }
+
+    /// Plain text only: no line breaks, tabs or other control codes, which a field may treat as Send or Next.
+    /// Format characters stay allowed (CharacterSet.controlCharacters would also refuse the joiner inside 👩🏽‍💻).
+    /// A character longer than one key event can carry isn't typed.
+    static func typeable(_ text: String) -> Bool {
+        !text.isEmpty && text.unicodeScalars.allSatisfy { $0.properties.generalCategory != .control && !CharacterSet.newlines.contains($0) }
+            && text.allSatisfy { String($0).utf16.count <= 16 }
+    }
+
+    /// Whole characters, at most 16 UTF-16 units per key event.
+    static func chunks(_ text: String) -> [String] {
+        var chunks: [String] = [], current = ""
+        for character in text {
+            if !current.isEmpty, current.utf16.count + String(character).utf16.count > 16 { chunks.append(current); current = "" }
+            current.append(character)
+        }
+        if !current.isEmpty { chunks.append(current) }
+        return chunks
+    }
 }

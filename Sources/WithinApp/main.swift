@@ -54,6 +54,9 @@ if CommandLine.arguments.contains("--speech-safety-check") {
 } else if CommandLine.arguments.contains("--meeting-session-fixture") {
     Task { @MainActor in await meetingSessionFixture() }
     dispatchMain()
+} else if CommandLine.arguments.contains("--insertion-probe") {
+    Task { @MainActor in await insertionProbe() }
+    dispatchMain()
 } else if CommandLine.arguments.contains("--audio-processes") {
     audioProcessList()
 } else if CommandLine.arguments.contains("--app-audio-tap-fixture") {

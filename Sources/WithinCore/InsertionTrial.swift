@@ -37,6 +37,10 @@ public struct TargetEvidence {
 public enum RecoveryReason: String, Equatable {
     case permissionRequired, targetUnavailable, secureField, unknownSafety
     case focusChanged, unsupported, uncertainWrite
+    /// No usable text field was focused when dictation started.
+    case noTextField
+    /// The app reported the write as done, but the field didn't change: nothing was typed.
+    case notAccepted
 
     public var explanation: String {
         switch self {
@@ -47,6 +51,8 @@ public enum RecoveryReason: String, Equatable {
         case .focusChanged: return "Your focus changed. Your words stayed here."
         case .unsupported: return "This field doesn’t support direct insertion."
         case .uncertainWrite: return "The app didn’t confirm insertion. Check the field before copying to avoid duplicate text."
+        case .noTextField: return "Within couldn’t find a text field to type into when you started."
+        case .notAccepted: return "The app didn’t accept the words, so nothing was typed there."
         }
     }
 
@@ -94,6 +100,13 @@ public struct InsertionTrial {
             // An AX failure may follow a partial/accepted write. Never retry it automatically.
             phase = .recovery(.uncertainWrite)
         }
+    }
+
+    /// The write was checked and nothing reached the field: it was dropped (`notAccepted`), or a safety check
+    /// stopped it before anything was sent. Unlike an uncertain write, an explicit fallback can't duplicate the words.
+    public mutating func writeNotApplied(_ reason: RecoveryReason = .notAccepted) {
+        guard phase == .inserting else { return }
+        phase = .recovery(reason)
     }
 
     public mutating func recover(_ reason: RecoveryReason) {
