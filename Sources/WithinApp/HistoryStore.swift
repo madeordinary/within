@@ -20,7 +20,20 @@ struct HistoryStore {
         return try JSONDecoder().decode([HistoryEntry].self, from: Data(contentsOf: file))
     }
 
+    /// A staging file left by an exit mid-save holds a full earlier copy; it never outlives the next save, clear or launch.
+    /// Throws when the folder exists but can't be listed or a leftover can't be removed.
+    func removeLeftovers() throws {
+        let manager = FileManager.default
+        let names: [String]
+        do { names = try manager.contentsOfDirectory(atPath: directory.path) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile { return }
+        for name in names where name.hasPrefix(".dictation-history-") && name.hasSuffix(".tmp") {
+            try manager.removeItem(at: directory.appendingPathComponent(name))
+        }
+    }
+
     func save(_ entries: [HistoryEntry]) throws {
+        try removeLeftovers()
         guard !entries.isEmpty else { try removeAll(); return }
         let manager = FileManager.default
         try manager.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -45,7 +58,10 @@ struct HistoryStore {
         }
     }
 
+    /// Succeeds only when the file is gone: a folder that can't be read is a failure, not "nothing there".
     func removeAll() throws {
-        if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
+        try removeLeftovers()
+        do { try FileManager.default.removeItem(at: file) }
+        catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {}
     }
 }

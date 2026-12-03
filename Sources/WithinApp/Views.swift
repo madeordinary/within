@@ -530,7 +530,7 @@ struct SetupView: View {
                             Text("Find and copy past dictations later. History stays on this Mac, is left out of Time Machine backups and is never uploaded.")
                                 .font(.system(size: 12)).foregroundStyle(Palette.secondary).fixedSize(horizontal: false, vertical: true)
                             HistoryRetentionPicker(selection: Binding(get: { chosenHistory }, set: requestHistoryChoice))
-                            Text(chosenHistory.keepsHistory ? "Only words you insert or copy are kept. Practice, canceled and discarded words never are." : "Nothing will be saved.")
+                            Text(chosenHistory.keepsHistory ? (model.historyNeedsReconfirmation ? "Within keeps the words you insert or copy. Practice, canceled and discarded words aren’t kept." : "Within keeps the words you insert or copy, and words waiting for review, with the name of the app they were meant for. Discarded, practice and canceled words aren’t kept.") : "Nothing will be saved.")
                                 .font(.system(size: 12)).foregroundStyle(Palette.secondary)
                         }.withinSurface()
                         VStack(alignment: .leading, spacing: 12) {
@@ -694,7 +694,7 @@ struct RecoveryView: View {
             .onAppear { copyFocused = true }
             .confirmationDialog("Discard these words?", isPresented: Binding(get: { discardingSession != nil }, set: { if !$0 { discardingSession = nil } })) {
                 Button("Discard words", role: .destructive) {
-                    if let id = discardingSession, model.session.isCurrent(id) { model.discard() }
+                    if let id = discardingSession, model.session.isCurrent(id) { model.discardPendingWords() }
                     discardingSession = nil
                 }
                 Button("Keep words", role: .cancel) { discardingSession = nil }
@@ -724,6 +724,9 @@ struct RecoveryView: View {
     @ViewBuilder private var pending: some View {
         Text("Your words are here.").font(Typography.display(30)).accessibilityAddTraits(.isHeader)
         Text(model.recoveryDetail).font(.system(size: 13)).foregroundStyle(Palette.secondary).fixedSize(horizontal: false, vertical: true)
+        if let app = model.recoveryAppName {
+            Text("Meant for \(app)").font(.system(size: 12)).foregroundStyle(Palette.secondary)
+        }
         ScrollView {
             Text(model.pendingText).textSelection(.enabled).font(.system(size: 16)).lineSpacing(5)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(18)
@@ -773,7 +776,8 @@ struct RecoveryView: View {
             ForEach(Array(newestFirst.enumerated()), id: \.element.id) { position, held in
                 let time = held.date.formatted(date: .omitted, time: .shortened)
                 // Two items from the same minute still read differently.
-                let name = "earlier dictation \(position + 1) of \(newestFirst.count), from \(time)"
+                let place = held.appName.map { "Meant for \($0) · \(time)" } ?? time
+                let name = "earlier dictation \(position + 1) of \(newestFirst.count), from \(time)" + (held.appName.map { ", meant for \($0)" } ?? "")
                 VStack(alignment: .leading, spacing: 10) {
                     Text(held.text).textSelection(.enabled).font(.system(size: 14)).lineSpacing(4)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -782,7 +786,7 @@ struct RecoveryView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     HStack {
-                        Text(time).font(.system(size: 11)).foregroundStyle(Palette.secondary)
+                        Text(place).font(.system(size: 11)).foregroundStyle(Palette.secondary)
                         Spacer()
                         if held.alternate != nil {
                             Button(held.showingOriginal ? "Use your spellings" : "Use original transcription") { model.switchHeldWords(held.id) }

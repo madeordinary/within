@@ -33,7 +33,7 @@ struct HistoryOptInCard: View {
         VStack(alignment: .leading, spacing: 14) {
             Label("Keep a history of your dictations?", systemImage: "clock.arrow.circlepath")
                 .font(.system(size: 14, weight: .semibold))
-            Text("Find and copy what you said later. History stays on this Mac, is left out of Time Machine backups and is never uploaded. You choose how long.")
+            Text("Find and copy what you said later, even words still waiting for review, and which app they were for. History stays on this Mac, is left out of Time Machine backups and is never uploaded. You choose how long.")
                 .font(.system(size: 12)).foregroundStyle(Palette.secondary).fixedSize(horizontal: false, vertical: true)
             HistoryRetentionPicker(selection: $choice, includeOff: false)
             HStack(spacing: 10) {
@@ -80,7 +80,7 @@ struct HistoryReconfirmCard: View {
         VStack(alignment: .leading, spacing: 12) {
             Label("Keep your dictation history?", systemImage: "clock.arrow.circlepath")
                 .font(.system(size: 14, weight: .semibold))
-            Text("Within keeps the dictations you insert or copy for 7 days, only on this Mac. Earlier versions turned this on during setup unless you changed it, so Within is asking once.")
+            Text("Within keeps the dictations you insert or copy for 7 days, only on this Mac. Earlier versions turned this on during setup unless you changed it, so Within is asking once. Once you keep it, History also notes each dictation’s app and keeps words waiting for review.")
                 .font(.system(size: 12)).foregroundStyle(Palette.secondary).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 10) {
                 Button("Keep 7 days") { model.confirmHistoryChoice(); model.announce("History kept for 7 days") }.quietAction()
@@ -142,7 +142,7 @@ struct HistorySection: View {
                     Button("Turn on…", action: openSettings).quietAction()
                 }
             } else if model.history.isEmpty {
-                Text("Nothing here yet. Words you insert or copy will appear here.")
+                Text(model.historyNeedsReconfirmation ? "Nothing here yet. Words you insert or copy will appear here." : "Nothing here yet. Words you insert, copy or leave for review will appear here.")
                     .font(.system(size: 12)).foregroundStyle(Palette.secondary).padding(.vertical, 6)
             } else {
                 entries
@@ -188,13 +188,18 @@ struct HistoryRow: View {
         HStack(alignment: .firstTextBaseline, spacing: 14) {
             Text(time).font(.system(size: 11).monospacedDigit()).foregroundStyle(Palette.secondary)
                 .frame(width: 58, alignment: .leading)
-            Text(entry.text).font(.system(size: 13)).lineLimit(3).textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(entry.text).font(.system(size: 13)).lineLimit(3).textSelection(.enabled)
+                // Where the words went: the app's name and what happened, never anything from the field.
+                if let place = entry.placeLabel {
+                    Text(place).font(.system(size: 11)).foregroundStyle(Palette.secondary)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 2) {
                 Button(action: copy) { Image(systemName: "doc.on.doc").frame(width: 24, height: 22) }
-                    .help("Copy").accessibilityLabel("Copy dictation from \(time)")
+                    .help("Copy").accessibilityLabel("Copy dictation from \(time)" + (entry.placeLabel.map { ", \($0)" } ?? ""))
                 Button(action: delete) { Image(systemName: "trash").frame(width: 24, height: 22) }
-                    .help("Delete").accessibilityLabel("Delete dictation from \(time)")
+                    .help("Delete").accessibilityLabel("Delete dictation from \(time)" + (entry.placeLabel.map { ", \($0)" } ?? ""))
             }.buttonStyle(.borderless).foregroundStyle(hovering ? Palette.text : Palette.secondary)
         }.padding(.horizontal, 14).padding(.vertical, 11).contentShape(Rectangle())
             .onHover { hovering = $0 }

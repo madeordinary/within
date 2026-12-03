@@ -64,4 +64,73 @@ final class DictationHistoryTests: XCTestCase {
             XCTAssertFalse(HistoryPolicy.needsReconfirmation(stored: retention, confirmed: false), "\(retention) was always an explicit choice")
         }
     }
+
+    func testEntriesFromEarlierBuildsStillLoadAndShowNoPlace() throws {
+        let old = #"[{"id":"6F9619FF-8B86-D011-B42D-00C04FC964FF","date":786000000,"text":"From build 24."}]"#
+        let entries = try JSONDecoder().decode([HistoryEntry].self, from: Data(old.utf8))
+        XCTAssertEqual(entries.first?.text, "From build 24.")
+        XCTAssertNil(entries.first?.app); XCTAssertNil(entries.first?.outcome); XCTAssertNil(entries.first?.placeLabel)
+        // New entries round-trip their app and outcome.
+        let new = HistoryEntry(date: Date(timeIntervalSince1970: 1_000), text: "Hi.", app: "Slack", outcome: .inserted, dictation: UUID())
+        XCTAssertEqual(try JSONDecoder().decode(HistoryEntry.self, from: JSONEncoder().encode(new)), new)
+    }
+
+    func testPlaceLabelsSayWhereTheWordsWent() {
+        func label(_ app: String?, _ outcome: HistoryOutcome) -> String? { HistoryEntry(date: Date(), text: "x", app: app, outcome: outcome).placeLabel }
+        XCTAssertEqual(label("Slack", .inserted), "Inserted into Slack")
+        XCTAssertEqual(label("Claude", .copied), "Copied · meant for Claude")
+        XCTAssertEqual(label("Claude", .review), "Kept for review · Claude")
+        XCTAssertEqual(label(nil, .inserted), "Inserted")
+        XCTAssertEqual(label(nil, .copied), "Copied")
+        XCTAssertEqual(label(nil, .review), "Kept for review")
+    }
+
+    func testReviewEntriesAreUpdatedByCopyOrReturnAndRemovedByDiscard() {
+        let start = Date(timeIntervalSince1970: 10_000), dictation = UUID()
+        var entries = HistoryPolicy.adding("Draft words.", at: start, to: [], retention: .week, app: "Claude", outcome: .review, dictation: dictation)
+        XCTAssertEqual(entries.count, 1)
+        let reviewID = entries[0].id
+        // Copy: the same entry, now copied, with the version used; its time and place stay.
+        entries = HistoryPolicy.resolving(dictation, to: .copied, text: "Draft words, spelled.", app: nil, at: start.addingTimeInterval(60),
+                                          in: entries, retention: .week)
+        XCTAssertEqual(entries.count, 1)
+        XCTAssertEqual(entries[0].id, reviewID); XCTAssertEqual(entries[0].date, start)
+        XCTAssertEqual(entries[0].outcome, .copied); XCTAssertEqual(entries[0].app, "Claude"); XCTAssertEqual(entries[0].text, "Draft words, spelled.")
+        XCTAssertNil(entries[0].dictation, "only review entries keep the link")
+        // Resolving again finds no review entry and adds one, as any explicit Copy does.
+        entries = HistoryPolicy.resolving(dictation, to: .copied, text: "Again.", app: "Claude", at: start.addingTimeInterval(90), in: entries, retention: .week)
+        XCTAssertEqual(entries.count, 2)
+        // Discard removes only the review entry of that dictation.
+        let other = UUID()
+        entries = HistoryPolicy.adding("Waiting.", at: start.addingTimeInterval(120), to: entries, retention: .week, app: "Slack", outcome: .review, dictation: other)
+        XCTAssertEqual(HistoryPolicy.removingReview(of: other, from: entries).count, 2)
+        XCTAssertEqual(HistoryPolicy.removingReview(of: dictation, from: entries).count, 3)
+        // With history off nothing is added or kept.
+        XCTAssertTrue(HistoryPolicy.resolving(UUID(), to: .inserted, text: "x", app: nil, at: start, in: [], retention: .off).isEmpty)
+    }
+
+    func testAnExpiredReviewEntryDoesNotSwallowALaterCopy() {
+        let start = Date(timeIntervalSince1970: 10_000), dictation = UUID()
+        let entries = HistoryPolicy.adding("Old words.", at: start, to: [], retention: .day, app: "Mail", outcome: .review, dictation: dictation)
+        // A day and ten minutes later, before hourly cleanup: the Copy is kept, dated now.
+        let later = start.addingTimeInterval(86_400 + 600)
+        let resolved = HistoryPolicy.resolving(dictation, to: .copied, text: "Old words.", app: "Mail", at: later, in: entries, retention: .day)
+        XCTAssertEqual(resolved.count, 1)
+        XCTAssertEqual(resolved.first?.outcome, .copied); XCTAssertEqual(resolved.first?.date, later)
+    }
+
+    func testBlankAppNamesAndNonReviewLinksAreDropped() {
+        XCTAssertNil(HistoryEntry(date: Date(), text: "x", app: "  ", outcome: .inserted).app)
+        XCTAssertEqual(HistoryEntry(date: Date(), text: "x", app: "  ", outcome: .inserted).placeLabel, "Inserted")
+        XCTAssertEqual(HistoryEntry(date: Date(), text: "x", app: " Notes ", outcome: .inserted).placeLabel, "Inserted into Notes")
+        XCTAssertNil(HistoryEntry(date: Date(), text: "x", outcome: .inserted, dictation: UUID()).dictation)
+        XCTAssertNotNil(HistoryEntry(date: Date(), text: "x", outcome: .review, dictation: UUID()).dictation)
+    }
+
+    func testSearchFindsTheAppName() {
+        let entries = [HistoryEntry(date: Date(), text: "Lunch at noon.", app: "Slack", outcome: .inserted),
+                       HistoryEntry(date: Date(), text: "Ship it.", app: "Claude", outcome: .copied)]
+        XCTAssertEqual(HistoryPolicy.matching(entries, query: "slack").map(\.text), ["Lunch at noon."])
+        XCTAssertEqual(HistoryPolicy.matching(entries, query: "ship").map(\.text), ["Ship it."])
+    }
 }

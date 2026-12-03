@@ -327,7 +327,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     Text("Keep dictations").font(.system(size: 13, weight: .medium))
                     HistoryRetentionPicker(selection: Binding(get: { model.effectiveRetention }, set: requestRetention))
-                    Text(model.historyRetention == nil ? "You haven’t chosen yet, so nothing is saved." : model.effectiveRetention.keepsHistory ? "Only words you insert or copy are kept. Practice, canceled and discarded words never are." : "Dictations aren’t saved.")
+                    Text(model.historyRetention == nil ? "You haven’t chosen yet, so nothing is saved." : model.effectiveRetention.keepsHistory ? (model.historyNeedsReconfirmation ? "Within keeps the words you insert or copy. Practice, canceled and discarded words aren’t kept." : "Within keeps the words you insert or copy, and words waiting for review, with the name of the app they were meant for. Discarded, practice and canceled words aren’t kept.") : "Dictations aren’t saved.")
                         .font(.system(size: 12)).foregroundStyle(Palette.secondary)
                 }.withinSurface()
                 VStack(alignment: .leading, spacing: 12) {
@@ -346,7 +346,9 @@ struct SettingsView: View {
                     if model.showsMeetingsSpace {
                         Label(meetingNotesLine, systemImage: "person.2.wave.2")
                     }
-                    Text("Audio and pending words stay in memory. Copy uses your clipboard only when you choose it. Quitting clears pending text.")
+                    Text(model.effectiveRetention.keepsHistory && !model.historyNeedsReconfirmation
+                         ? "Audio stays in memory. Words waiting for review stay here until you copy or discard them; History also keeps them for the period you chose, Copy updates that entry and Discard removes it. Copy uses your clipboard only when you choose it."
+                         : "Audio and pending words stay in memory. Copy uses your clipboard only when you choose it. Quitting clears pending text.")
                         .font(.system(size: 12)).foregroundStyle(Palette.secondary)
                 }.withinSurface()
                     // A file removed in Finder since launch or the last hourly upkeep is reflected here.
@@ -474,8 +476,12 @@ struct SettingsView: View {
     }
     /// Shortening retention or turning history off asks before anything is deleted.
     private func requestRetention(_ retention: HistoryRetention) {
-        // Re-tapping the value already shown (Off while nothing was chosen) changes nothing.
-        guard retention != model.effectiveRetention else { return }
+        // Re-tapping the value already shown (Off while nothing was chosen) changes nothing, except that re-tapping an
+        // unconfirmed 7 days from an earlier setup confirms it.
+        guard retention != model.effectiveRetention else {
+            if model.historyNeedsReconfirmation, retention == .week { model.confirmHistoryChoice(); model.announce("History kept for 7 days") }
+            return
+        }
         model.loadHistoryBeforeFirstChoice()
         let removal = model.historyRemovalCount(for: retention)
         if removal > 0 { pendingRemoval = removal; pendingRetention = retention } else { model.chooseHistoryRetention(retention) }

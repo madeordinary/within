@@ -829,6 +829,37 @@ func nativeChecks(to output: URL) throws {
         && spelled.heldWords.first?.showingOriginal == true
     let heldWordsPassed = couldHold && heldOnce && heldReviewPageOpens && heldCopied && heldLimit && heldDiscarded && heldSurviveDiscard
         && heldKeepsVersions && heldSwitches
+    // History says where words went: kept for review at once, updated in place by Copy, removed by Discard, never practice.
+    let placed = fixture("recovery")
+    placed.chooseHistoryRetention(.week)
+    let firstID = placed.session.id ?? UUID()
+    // The same call delivery makes when words go to review (no target in a fixture, so no app name).
+    placed.keepPendingForReview(placed.pendingText, id: firstID)
+    let keptForReview = placed.history.count == 1 && placed.history.first?.placeLabel == "Kept for review"
+        && placed.waitingWordsInHistory == 1 && placed.reviewQuitNote == "Your History keeps a copy, marked “Kept for review”."
+    let placeBoard = NSPasteboard(name: NSPasteboard.Name("Within.HistoryPlaceCheck.\(UUID().uuidString)"))
+    defer { placeBoard.releaseGlobally() }
+    placed.copyPending(pasteboard: placeBoard)
+    let copiedInPlace = placed.history.count == 1 && placed.history.first?.outcome == .copied && placed.history.first?.dictation == nil
+        && placed.history.first?.placeLabel == "Copied"
+    placed.configurePreview("recovery"); placed.chooseHistoryRetention(.week)
+    let secondID = placed.session.id ?? UUID()
+    placed.recordHistory(placed.pendingText, practice: false, app: "Slack", outcome: .review, dictation: secondID)
+    let namedForReview = placed.history.contains { $0.placeLabel == "Kept for review · Slack" }
+    placed.discardPendingWords()
+    let discardForgets = placed.phase == .ready && !placed.history.contains { $0.dictation == secondID }
+    placed.recordHistory("Practice words.", practice: true, app: "Within", outcome: .inserted)
+    let practiceNeverSaved = !placed.history.contains { $0.text == "Practice words." }
+    // Turned on after the words reached review: the quit question mustn't promise a copy that doesn't exist.
+    placed.configurePreview("recovery"); placed.chooseHistoryRetention(.week)
+    let noPromiseWithoutEntry = placed.waitingWordsInHistory == 0 && placed.reviewQuitNote == nil
+    // Nor after switching to the other wording, which History doesn't hold.
+    let switched = fixture("recovery-dictionary"); switched.chooseHistoryRetention(.week)
+    switched.keepPendingForReview(switched.pendingText, id: switched.session.id ?? UUID())
+    let heldBeforeSwitch = switched.waitingWordsInHistory == 1
+    switched.switchPendingWords()
+    let noPromiseForOtherWording = heldBeforeSwitch && switched.waitingWordsInHistory == 0
+    let historyPlacesPassed = keptForReview && copiedInPlace && namedForReview && discardForgets && practiceNeverSaved && noPromiseWithoutEntry && noPromiseForOtherWording
     // The status line doesn't repeat the "Microphone off" its label shows; setup's untouched History records Off.
     let statusLinePassed = SessionStatusView.statusDetail("Inserted with 4 dictionary changes. Microphone off.", microphoneOffShown: true) == "Inserted with 4 dictionary changes."
         && SessionStatusView.statusDetail("Canceled. Microphone off.", microphoneOffShown: true) == "Canceled."
@@ -1765,6 +1796,7 @@ func nativeChecks(to output: URL) throws {
         "heldWordsPassed": heldWordsPassed,
         "statusLinePassed": statusLinePassed,
         "setupHistoryPassed": setupHistoryPassed,
+        "historyPlacesPassed": historyPlacesPassed,
         "meetingMenuItemsFollowRefusalOrderPassed": meetingMenuStatesPassed,
         "meetingBackupsOffByDefaultSwitchReachesLaterFolderPassed": meetingBackupsSwitchPassed,
         "meetingBackupChoiceAppliedAtLaunchOnlyToExistingFolderPassed": meetingBackupLaunchPassed,
@@ -1809,7 +1841,7 @@ func nativeChecks(to output: URL) throws {
         "emptyDictionaryLeavesDictationUnchangedPassed": emptyDictionaryLeavesDictationUnchangedPassed,
         "dictionaryUnreadableLineShownPassed": dictionaryUnreadableLineShownPassed,
         "updatePreviewWithoutNetworkPassed": updatesPassed,
-        "allPassed": roundtrip && userCopyPreserved && oversizeRefused && axTimeoutsPassed && readinessPassed && previewPreferencesUnchanged && transitionsPassed && historyStorePassed && historyPolicyPassed && notesStorePassed && notesGuardsPassed && meetingsStorePassed && meetingPreviewPassed && meetingRefusesCapturePassed && meetingStartRefusalsPassed && meetingWordsHonest && meetingUnloadPassed && meetingsDefaultOffPassed && meetingUpkeepPassed && meetingsBackupChoicePassed && meetingsSpacePassed && meetingSettingsHiddenPassed && settingsWindowPassed && typingFallbackPassed && pasteKeyPassed && heldWordsPassed && statusLinePassed && setupHistoryPassed && meetingMenuStatesPassed && meetingBackupsSwitchPassed && meetingBackupLaunchPassed && meetingRetentionChoicePassed && meetingFollowupsPassed && meetingRemindersPassed && meetingChecksReadNoAudioProcessListPassed && meetingIndicatorsPassed && dictionaryStorePassed && dictionaryProtectedPassed && dictionaryPreviewPassed && dictionaryRecoverySwitchPassed && dictionaryCopyOriginalPassed && dictionaryPracticeRestorePassed && emptyDictionaryLeavesDictationUnchangedPassed && dictionaryUnreadableLineShownPassed && updatesPassed,
+        "allPassed": roundtrip && userCopyPreserved && oversizeRefused && axTimeoutsPassed && readinessPassed && previewPreferencesUnchanged && transitionsPassed && historyStorePassed && historyPolicyPassed && notesStorePassed && notesGuardsPassed && meetingsStorePassed && meetingPreviewPassed && meetingRefusesCapturePassed && meetingStartRefusalsPassed && meetingWordsHonest && meetingUnloadPassed && meetingsDefaultOffPassed && meetingUpkeepPassed && meetingsBackupChoicePassed && meetingsSpacePassed && meetingSettingsHiddenPassed && settingsWindowPassed && typingFallbackPassed && pasteKeyPassed && heldWordsPassed && statusLinePassed && setupHistoryPassed && historyPlacesPassed && meetingMenuStatesPassed && meetingBackupsSwitchPassed && meetingBackupLaunchPassed && meetingRetentionChoicePassed && meetingFollowupsPassed && meetingRemindersPassed && meetingChecksReadNoAudioProcessListPassed && meetingIndicatorsPassed && dictionaryStorePassed && dictionaryProtectedPassed && dictionaryPreviewPassed && dictionaryRecoverySwitchPassed && dictionaryCopyOriginalPassed && dictionaryPracticeRestorePassed && emptyDictionaryLeavesDictationUnchangedPassed && dictionaryUnreadableLineShownPassed && updatesPassed,
         "notTested": ["live note recording with a microphone", "note lock/sleep pause on a real Mac", "live history recording after real insertion", "physical custom shortcut events", "global paste shortcut", "live app insertion", "clipboard managers", "Universal Clipboard", "VoiceOver", "modal keyboard events", "login launch", "live dictation with dictionary entries in real apps", "dictionary editor, recovery switch, Dictation row, Practice and Notes controls with VoiceOver", "Time Machine inclusion on a real backup", "Spotlight exclusion of the Dictionary.noindex folder", "Time Machine exclusion and Spotlight exclusion of the Meetings.noindex folder", "Open dictionary navigation from the Dictation space in the running app"],
         "meetingsNotTested": ["a meeting started, paused, resumed, finished, continued or discarded from the Meetings space in the running app",
             "keyboard-only and VoiceOver passes over the library, setup and meeting screen, including rotors, Read latest and the Fixed tag's action",
@@ -1845,7 +1877,7 @@ func nativeChecks(to output: URL) throws {
             "the status menu during a meeting and while a reminder shows, with Control-F8 and VoiceOver, including the spelled-out time and the changing status item description",
             "Discard Meeting… from the status menu while another app is in front"]]
     try writeReport(report, to: output)
-    guard roundtrip && userCopyPreserved && oversizeRefused && axTimeoutsPassed && readinessPassed && previewPreferencesUnchanged && transitionsPassed && historyStorePassed && historyPolicyPassed && notesStorePassed && notesGuardsPassed && meetingsStorePassed && meetingPreviewPassed && meetingRefusesCapturePassed && meetingStartRefusalsPassed && meetingWordsHonest && meetingUnloadPassed && meetingsDefaultOffPassed && meetingUpkeepPassed && meetingsBackupChoicePassed && meetingsSpacePassed && meetingSettingsHiddenPassed && settingsWindowPassed && typingFallbackPassed && pasteKeyPassed && heldWordsPassed && statusLinePassed && setupHistoryPassed && meetingMenuStatesPassed && meetingBackupsSwitchPassed && meetingBackupLaunchPassed && meetingRetentionChoicePassed && meetingFollowupsPassed && meetingRemindersPassed && meetingChecksReadNoAudioProcessListPassed && meetingIndicatorsPassed && dictionaryStorePassed && dictionaryProtectedPassed && dictionaryPreviewPassed && dictionaryRecoverySwitchPassed && dictionaryCopyOriginalPassed && dictionaryPracticeRestorePassed && emptyDictionaryLeavesDictationUnchangedPassed && dictionaryUnreadableLineShownPassed && updatesPassed else { throw CompatibilityPaste.Failure.writeFailed }
+    guard roundtrip && userCopyPreserved && oversizeRefused && axTimeoutsPassed && readinessPassed && previewPreferencesUnchanged && transitionsPassed && historyStorePassed && historyPolicyPassed && notesStorePassed && notesGuardsPassed && meetingsStorePassed && meetingPreviewPassed && meetingRefusesCapturePassed && meetingStartRefusalsPassed && meetingWordsHonest && meetingUnloadPassed && meetingsDefaultOffPassed && meetingUpkeepPassed && meetingsBackupChoicePassed && meetingsSpacePassed && meetingSettingsHiddenPassed && settingsWindowPassed && typingFallbackPassed && pasteKeyPassed && heldWordsPassed && statusLinePassed && setupHistoryPassed && historyPlacesPassed && meetingMenuStatesPassed && meetingBackupsSwitchPassed && meetingBackupLaunchPassed && meetingRetentionChoicePassed && meetingFollowupsPassed && meetingRemindersPassed && meetingChecksReadNoAudioProcessListPassed && meetingIndicatorsPassed && dictionaryStorePassed && dictionaryProtectedPassed && dictionaryPreviewPassed && dictionaryRecoverySwitchPassed && dictionaryCopyOriginalPassed && dictionaryPracticeRestorePassed && emptyDictionaryLeavesDictationUnchangedPassed && dictionaryUnreadableLineShownPassed && updatesPassed else { throw CompatibilityPaste.Failure.writeFailed }
 }
 
 /// One element of the accessibility tree as VoiceOver receives it.

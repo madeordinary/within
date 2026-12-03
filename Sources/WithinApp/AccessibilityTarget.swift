@@ -20,7 +20,9 @@ final class AccessibilityTarget {
     /// area above it. A text box inside an embedded frame, such as an interactive artifact, has a second web area.
     let editorRoot: Bool
 
-    var appName: String { application.localizedName ?? "Original app" }
+    var appName: String { capturedAppName ?? "Original app" }
+    /// The app's name as macOS showed it at capture, kept in case the app quits before the words arrive.
+    let capturedAppName: String?
 
     /// Message boxes verified live to drop a direct write and accept typed text: Claude's (an AXTextArea in
     /// com.anthropic.claudefordesktop). Typing goes nowhere else until a probe run validates another app.
@@ -39,6 +41,8 @@ final class AccessibilityTarget {
         self.checksWrites = checksWrites
         self.role = role
         self.editorRoot = editorRoot
+        let name = application.localizedName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.capturedAppName = name?.isEmpty == false ? name : nil
     }
 
     /// `expected` is the app that was in front at the shortcut; capture fails if another app is in front now.

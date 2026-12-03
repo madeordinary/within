@@ -106,12 +106,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let model else { return .terminateNow }
         guard confirmQuitWithUnsavedNotes(model) else { return .terminateCancel }
-        // Earlier words go with any quit. With a note recording or a meeting to save, ask about them first; a plain quit
-        // asks below.
-        if !model.heldWords.isEmpty, model.isRecordingNote || model.meetingNeedsSaveToQuit, !Self.quitIsPowerOff {
+        // Words waiting for review leave with any quit. With a note recording or a meeting to save, ask about them first;
+        // a plain quit asks below.
+        if model.hasWordsToReview, model.isRecordingNote || model.meetingNeedsSaveToQuit, !Self.quitIsPowerOff {
             let alert = NSAlert()
-            alert.messageText = model.heldWords.count == 1 ? "Quit and discard your earlier words?" : "Quit and discard \(model.heldWords.count) earlier dictations?"
-            alert.informativeText = "Within doesn’t save words waiting for review. They’ll be discarded when Within quits."
+            alert.messageText = model.wordsWaitingCount == 1 ? "Quit and discard your words waiting for review?" : "Quit and discard \(model.wordsWaitingCount) dictations waiting for review?"
+            alert.informativeText = model.reviewQuitNote.map { "They’ll leave this page when Within quits. \($0)" }
+                ?? "Within doesn’t save words waiting for review. They’ll be discarded when Within quits."
             alert.addButton(withTitle: "Keep Within open"); alert.addButton(withTitle: "Quit and discard")
             guard runConfirmation(alert) == .alertSecondButtonReturn else { return .terminateCancel }
         }
@@ -159,7 +160,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             let alert = NSAlert()
             alert.messageText = model.phase != .ready ? "Quit and discard this dictation?"
                 : model.heldWords.count == 1 ? "Quit and discard your earlier words?" : "Quit and discard \(model.heldWords.count) earlier dictations?"
-            alert.informativeText = "Within doesn’t save recordings or pending words. Anything waiting here will be discarded."
+            alert.informativeText = model.reviewQuitNote.map { "Within doesn’t save recordings. Words waiting for review leave this page. \($0)" }
+                ?? "Within doesn’t save recordings or pending words. Anything waiting here will be discarded."
             alert.addButton(withTitle: "Keep Within open"); alert.addButton(withTitle: "Quit and discard")
             if runConfirmation(alert) != .alertSecondButtonReturn { return .terminateCancel }
         }

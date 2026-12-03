@@ -218,6 +218,8 @@ final class AppModel: ObservableObject {
         var showingOriginal: Bool
         let changes: [DictionaryChange]
         let sessionID: UUID
+        /// The app the words were meant for, shown on the item; nil when there was none.
+        let appName: String?
         /// Shown on the item when the words may already be in the field, so Copy doesn't duplicate them unnoticed.
         let caution: String?
         let practice: Bool
@@ -226,6 +228,10 @@ final class AppModel: ObservableObject {
         var original: String? { showingOriginal ? nil : alternate }
     }
     static let heldWordsLimit = 10
+    /// The app pending words were meant for: the captured field's app, or the app in front when no field was found.
+    @Published private(set) var recoveryAppName: String?
+    /// The last History write failed, so what's in memory may not be on disk.
+    private(set) var historyUnsaved = false
     /// A failed Copy of earlier words, shown on the review page.
     @Published private(set) var heldMessage = ""
     private var worker: Task<Void, Never>?
@@ -652,7 +658,8 @@ final class AppModel: ObservableObject {
                 message = "Dictation is unavailable in protected fields."; announce(message); return
             case .failure(let failure):
                 if case .blocked(let reason) = failure { initialBlock = reason } else { initialBlock = .noTextField }
-                blockedAppName = front?.processIdentifier != ProcessInfo.processInfo.processIdentifier ? front?.localizedName : nil
+                let frontName = front?.localizedName?.trimmingCharacters(in: .whitespacesAndNewlines)
+                blockedAppName = front?.processIdentifier != ProcessInfo.processInfo.processIdentifier && frontName?.isEmpty == false ? frontName : nil
                 // Wait for a field only while an Electron app that Within has just woken is still building its tree: it
                 // answers "no value" for focus, explicitly, and its focused window is known. Otherwise never wait.
                 // A timeout never starts it: only the capture's own "nothing focused" answer does.
@@ -868,7 +875,7 @@ final class AppModel: ObservableObject {
         restoreOutputIfNeeded()
         if !isRecordingNote { recordStop(cause) }
         worker?.cancel(); session.cancel(); trial.discard(); releaseTarget()
-        recoveryReason = nil; recoveryDetail = ""; level = 0; message = reason
+        recoveryReason = nil; recoveryDetail = ""; recoveryAppName = nil; level = 0; message = reason
         dismissRecovery?(); notify(); announce(message)
     }
     private func recordStop(_ cause: RecordingStopCause, hardwareChord: ShortcutChordState? = nil) {
@@ -919,17 +926,19 @@ final class AppModel: ObservableObject {
         // Stamped before history or recovery presentation, so it measures the write or the decision not to write.
         deliveryDiagnostics.mark(.delivered)
         if trial.phase == .inserted {
+            let app = target?.capturedAppName
             remember(proven, in: target)
             session.finish(id); releaseTarget()
             message = Self.insertedMessage(changes: result.changes.count)
             announce(result.changed ? "Dictation inserted. Your dictionary made \(Self.count(result.changes.count, "change"))." : "Dictation inserted")
-            recordHistory(text, original: nil, practice: isPracticeSession)
+            recordHistory(text, practice: isPracticeSession, app: app, outcome: .inserted, dictation: id)
             if result.changed { keepLastDictationChange(original: result.original, changes: result.changes, sessionID: id) }
             return .inserted
         } else {
             lastInsertion = nil
             suspendEscapeShortcut()
             _ = session.recover(result, id: id)
+            keepPendingForReview(text, id: id)
             if case .recovery(let reason) = trial.phase { recoveryReason = reason }
             else { recoveryReason = .uncertainWrite }
             lastErrorCode = recoveryReason?.rawValue ?? "insertion_unconfirmed"
@@ -943,7 +952,7 @@ final class AppModel: ObservableObject {
         deliveryDiagnostics.mark(.targetRechecked); return evidence
     }
     func returnToOriginal() {
-        guard canReturn, let target, let id = session.id else { return }
+        guard canReturn, !workerBusy, let target, let id = session.id else { return }
         returning = true
         recoveryActionEpoch += 1
         let epoch = recoveryActionEpoch
@@ -968,7 +977,7 @@ final class AppModel: ObservableObject {
                         if case .recovery(let reason) = trial.phase { recoveryReason = reason; recoveryDetail = recoveryExplanation(reason) }
                         if trial.phase == .inserted {
                             let words = pendingText, original = session.originalTranscription, changes = session.dictionaryChanges
-                            discard(); recordHistory(words, original: nil, practice: isPracticeSession)
+                            clearResolved(); resolveHistory(id, to: .inserted, text: words, app: target.capturedAppName, practice: isPracticeSession)
                             if let original { keepLastDictationChange(original: original, changes: changes, sessionID: id) }
                         }
                         return
@@ -980,8 +989,8 @@ final class AppModel: ObservableObject {
                 let words = pendingText, original = session.originalTranscription, changes = session.dictionaryChanges
                 // The next dictation into this field, untouched since, gets a space.
                 remember(proven, in: target)
-                discard(); message = "Inserted into the original field."; announce(message)
-                recordHistory(words, original: nil, practice: isPracticeSession)
+                clearResolved(); message = "Inserted into the original field."; announce(message)
+                resolveHistory(id, to: .inserted, text: words, app: target.capturedAppName, practice: isPracticeSession)
                 if let original { keepLastDictationChange(original: original, changes: changes, sessionID: id) }
             }
             else {
@@ -993,10 +1002,10 @@ final class AppModel: ObservableObject {
     func copyPending(pasteboard: NSPasteboard = .general) {
         guard phase == .recovery, !workerBusy, !returning, !pendingText.isEmpty, let id = session.id else { return }
         pasteboard.clearContents()
-        let words = pendingText, original = session.originalTranscription, changes = session.dictionaryChanges
+        let words = pendingText, original = session.originalTranscription, changes = session.dictionaryChanges, app = recoveryAppName
         if pasteboard.setString(words, forType: .string) {
-            discard(); message = "Copied. Your clipboard may sync through macOS."; announce("Copied to clipboard")
-            recordHistory(words, original: nil, practice: isPracticeSession)
+            clearResolved(); message = "Copied. Your clipboard may sync through macOS."; announce("Copied to clipboard")
+            resolveHistory(id, to: .copied, text: words, app: app, practice: isPracticeSession)
             if let original { keepLastDictationChange(original: original, changes: changes, sessionID: id) }
         }
         else { recoveryDetail = "Copy failed. Your words are still here." }
@@ -1008,10 +1017,32 @@ final class AppModel: ObservableObject {
     }
     func discard() {
         guard !workerBusy else { return }
-        session.cancel(); trial.discard(); releaseTarget(); recoveryReason = nil; recoveryDetail = ""
+        clearResolved()
+    }
+    /// Ends pending words once they're copied, inserted or discarded. A model unloading meanwhile doesn't touch the
+    /// session, so a confirmed Copy or Return always finishes, and the words can't be used twice.
+    private func clearResolved() {
+        session.cancel(); trial.discard(); releaseTarget(); recoveryReason = nil; recoveryDetail = ""; recoveryAppName = nil
         // Earlier words keep the review page open.
         if heldWords.isEmpty { dismissRecovery?() }
         message = "Ready when you are."; notify()
+    }
+    /// With History on, words waiting for review are kept there at once, marked with the app they were meant for, so a
+    /// quit can't lose them.
+    func keepPendingForReview(_ text: String, id: UUID) {
+        recoveryAppName = target?.capturedAppName ?? blockedAppName
+        recordHistory(text, practice: isPracticeSession, app: recoveryAppName, outcome: .review, dictation: id)
+    }
+    /// Discard on the review page: the words go, and so does the entry History kept while they waited.
+    func discardPendingWords() {
+        // A model unloading meanwhile doesn't touch these words, so a confirmed Discard still goes through.
+        guard phase == .recovery, !returning, !workerBusy || unloading else { return }
+        // The History entry goes first: if it can't be removed, the words stay here rather than coming back later.
+        if let id = session.id, !forgetReview(of: id) {
+            recoveryDetail = "Within couldn’t remove these words from History, so they’re still here. Try again."
+            announce(recoveryDetail); return
+        }
+        clearResolved()
     }
     /// Moves the words waiting for review to Earlier words, so a new dictation can start. Return isn't offered for them:
     /// the original field is released. Copy and Discard work as for pending words.
@@ -1023,13 +1054,13 @@ final class AppModel: ObservableObject {
         guard canHoldPendingWords, !pendingText.isEmpty else { return }
         // The caution comes from why the words are pending, not from text on the page that a failed Copy may have replaced.
         heldWords.append(HeldWords(text: pendingText, alternate: session.alternateTranscript, showingOriginal: session.showingOriginal,
-                                   changes: session.dictionaryChanges, sessionID: session.id ?? UUID(),
+                                   changes: session.dictionaryChanges, sessionID: session.id ?? UUID(), appName: recoveryAppName,
                                    caution: recoveryReason == .uncertainWrite ? RecoveryReason.uncertainWrite.explanation : nil,
                                    practice: isPracticeSession, date: Date()))
         heldMessage = ""
         recoveryActionEpoch += 1
         pendingTarget?.stopObserving()
-        session.cancel(); trial.discard(); recoveryReason = nil; recoveryDetail = ""; forcedRecovery = nil
+        session.cancel(); trial.discard(); recoveryReason = nil; recoveryDetail = ""; forcedRecovery = nil; recoveryAppName = nil
         notify()
     }
     func copyHeld(_ id: HeldWords.ID, pasteboard: NSPasteboard = .general) {
@@ -1042,7 +1073,7 @@ final class AppModel: ObservableObject {
         heldWords.remove(at: index)
         heldMessage = ""
         message = "Copied. Your clipboard may sync through macOS."; announce("Copied to clipboard")
-        recordHistory(held.text, original: nil, practice: held.practice)
+        resolveHistory(held.sessionID, to: .copied, text: held.text, app: held.appName, practice: held.practice)
         // A newer dictation's original stays: these words are older than any change kept after they moved here.
         if let original = held.original, (lastDictationChange?.time ?? .distantPast) <= held.date {
             keepLastDictationChange(original: original, changes: held.changes, sessionID: held.sessionID)
@@ -1058,6 +1089,10 @@ final class AppModel: ObservableObject {
     }
     func discardHeld(_ id: HeldWords.ID) {
         guard heldWords.contains(where: { $0.id == id }) else { return }
+        if let held = heldWords.first(where: { $0.id == id }), !forgetReview(of: held.sessionID) {
+            heldMessage = "Within couldn’t remove these words from History, so they’re still here. Try again."
+            announce(heldMessage); return
+        }
         heldWords.removeAll { $0.id == id }; heldMessage = ""
         announce("Earlier words discarded")
         if !hasWordsToReview { dismissRecovery?() }
@@ -2283,13 +2318,27 @@ final class AppModel: ObservableObject {
     func pruneHistory() {
         guard let retention = historyRetention else { return }
         let pruned = HistoryPolicy.prune(history, now: Date(), retention: retention)
-        guard pruned != history else { return }
+        // A write that failed earlier is retried here too, hourly.
+        guard pruned != history || historyUnsaved else { return }
         history = pruned; persistHistory()
     }
+    /// Delete and Clear write the file first, so a failed write leaves the entry both on screen and on disk.
     func deleteHistoryEntry(_ id: UUID) {
-        history.removeAll { $0.id == id }; persistHistory(); clearLastDictationChange(); announce("Dictation deleted from history")
+        guard writeHistory(history.filter { $0.id != id }) else { return }
+        clearLastDictationChange(); announce("Dictation deleted from history")
     }
-    func clearHistory() { history = []; persistHistory(); clearLastDictationChange(); announce("History cleared") }
+    func clearHistory() {
+        guard writeHistory([]) else { return }
+        clearLastDictationChange(); announce("History cleared")
+    }
+    /// Writes `entries` and only then shows them; false, with nothing changed, when the write fails.
+    private func writeHistory(_ entries: [HistoryEntry]) -> Bool {
+        if !previewMode, let historyStore {
+            do { try historyStore.save(entries); historyMessage = ""; historyUnsaved = false }
+            catch { historyMessage = "History couldn’t be changed on this Mac. Nothing was removed."; announce(historyMessage); return false }
+        }
+        history = entries; return true
+    }
     func copyHistoryEntry(_ entry: HistoryEntry) {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
@@ -2298,6 +2347,8 @@ final class AppModel: ObservableObject {
     }
     private func loadHistory() {
         // Without an explicit choice, the history file is neither read nor changed.
+        // Leftover staging files go even before a choice: they aren't the history file, and may hold old words.
+        try? historyStore?.removeLeftovers()
         guard let historyStore, let retention = historyRetention else { return }
         do {
             let stored = try historyStore.load()
@@ -2307,15 +2358,59 @@ final class AppModel: ObservableObject {
     }
     private func persistHistory() {
         guard !previewMode, let historyStore else { return }
-        do { try historyStore.save(history); historyMessage = "" }
-        catch { historyMessage = "History couldn’t be saved on this Mac. Your dictation wasn’t affected." }
+        do { try historyStore.save(history); historyMessage = ""; historyUnsaved = false }
+        catch { historyUnsaved = true; historyMessage = "History couldn’t be saved on this Mac. Your dictation wasn’t affected." }
     }
-    /// Only confirmed insertions and explicit Copy reach history. Practice, cancel and discard never do.
-    /// `original` is not saved yet: history keeps the original transcription only if the owner approves it (question 1).
-    private func recordHistory(_ text: String, original: String?, practice: Bool) {
+    /// Confirmed insertions, words kept for review and explicit Copy reach history, with the app's name and what
+    /// happened. Practice and canceled words never do; Discard removes what review kept. The original transcription
+    /// isn't saved.
+    func recordHistory(_ text: String, practice: Bool, app: String? = nil, outcome: HistoryOutcome? = nil, dictation: UUID? = nil) {
         guard !practice, let retention = historyRetention, retention.keepsHistory else { return }
-        history = HistoryPolicy.adding(text, at: Date(), to: history, retention: retention)
+        // A 7-day choice an untouched earlier setup made, not yet confirmed, keeps working as it did: no app names, and
+        // nothing saved before an explicit action.
+        if historyNeedsReconfirmation && outcome == .review { return }
+        let app = historyNeedsReconfirmation ? nil : app
+        history = HistoryPolicy.adding(text, at: Date(), to: history, retention: retention, app: app, outcome: outcome, dictation: dictation)
         persistHistory()
+    }
+    /// Copy or Return on words review kept: updates their entry in place, or adds one if there's none.
+    private func resolveHistory(_ dictation: UUID, to outcome: HistoryOutcome, text: String, app: String?, practice: Bool) {
+        guard !practice, let retention = historyRetention, retention.keepsHistory else { return }
+        history = HistoryPolicy.resolving(dictation, to: outcome, text: text, app: historyNeedsReconfirmation ? nil : app, at: Date(),
+                                          in: history, retention: retention)
+        persistHistory()
+    }
+    /// Removes the entry review kept for a dictation, writing the file first: false, and nothing changed, if it can't.
+    /// When an earlier write failed, the file is rewritten even if this dictation's entry is already gone from memory.
+    @discardableResult func forgetReview(of dictation: UUID) -> Bool {
+        let kept = HistoryPolicy.removingReview(of: dictation, from: history)
+        guard kept.count != history.count || historyUnsaved else { return true }
+        if !previewMode, let historyStore {
+            do { try historyStore.save(kept); historyUnsaved = false }
+            catch { return false }
+        }
+        history = kept; return true
+    }
+    /// How many dictations wait for review, pending and earlier, for the quit question.
+    var wordsWaitingCount: Int { heldWords.count + (phase == .recovery ? 1 : 0) }
+    /// How many waiting dictations have a saved, unexpired review entry in History holding the words now showing.
+    var waitingWordsInHistory: Int {
+        guard effectiveRetention.keepsHistory else { return 0 }
+        let live = HistoryPolicy.prune(history, now: Date(), retention: effectiveRetention)
+        var waiting = heldWords.map { (id: $0.sessionID, text: $0.text, practice: $0.practice) }
+        if phase == .recovery, let id = session.id { waiting.append((id, pendingText, isPracticeSession)) }
+        return waiting.filter { item in
+            !item.practice && live.contains { $0.dictation == item.id && $0.outcome == .review && $0.text == item.text }
+        }.count
+    }
+    /// What the quit question says about History, or nil when nothing waiting is kept there.
+    var reviewQuitNote: String? {
+        guard wordsWaitingCount > 0, effectiveRetention.keepsHistory else { return nil }
+        if historyUnsaved { return "History couldn’t be saved recently, so these words may not be there after you quit." }
+        let kept = waitingWordsInHistory
+        if kept == 0 { return nil }
+        if kept == wordsWaitingCount { return "Your History keeps a copy, marked “Kept for review”." }
+        return "\(kept) of \(wordsWaitingCount) are kept in your History, marked “Kept for review”; the others will be discarded."
     }
     private func notify() {
         updateInstaller?.resumeIfReady()
@@ -2513,7 +2608,7 @@ final class AppModel: ObservableObject {
         guard previewMode else { return }
         modelBusy = false; workerBusy = false
         mode = .toggle; dictationShortcut = .controlShiftD; microphoneUID = "preview-input"
-        historyRetention = nil; history = []; historyNeedsReconfirmation = false
+        historyRetention = nil; history = []; historyNeedsReconfirmation = false; historyUnsaved = false; recoveryAppName = nil
         automaticUpdateChecks = nil; updateResult = nil
         showsPersonalDictionary = false; dictionaryHasSetAside = false; dictionaryMessage = ""; replaceDictionary(with: .missing)
         lastChangeExpiry?.cancel(); lastDictationChange = nil; lastChangeCopyFailed = false; lastChangeExpiredWhileFocused = false; practiceChange = nil
@@ -2606,7 +2701,12 @@ final class AppModel: ObservableObject {
                 ("Thanks for the notes — I’ll send an updated draft tomorrow morning.", 29 * 3600),
                 ("Remember to ask about the older-Mac test machine.", 4 * 86_400)
             ]
-            history = samples.map { HistoryEntry(date: now.addingTimeInterval(-$0.1), text: $0.0) }
+            // Where each sample went, so the renders show every kind of place.
+            let places: [(String?, HistoryOutcome?)] = [("Slack", .inserted), ("Claude", .review), ("Mail", .copied), (nil, .inserted), (nil, nil)]
+            history = samples.enumerated().map { index, sample in
+                let place = places[index % places.count]
+                return HistoryEntry(date: now.addingTimeInterval(-sample.1), text: sample.0, app: place.0, outcome: place.1)
+            }
         }
         devices = [MicrophoneDevice(id: "preview-input", objectID: 0, name: "Built-in Microphone"),
                    MicrophoneDevice(id: "preview-external", objectID: 1, name: "USB Microphone")]
@@ -2636,10 +2736,10 @@ final class AppModel: ObservableObject {
         if state == "recovery-earlier" || state == "earlier-words" {
             // Two dictations that were waiting for review when another one started; fixed times keep renders stable.
             heldWords = [HeldWords(text: "Remember to send Maya the draft before lunch.", alternate: nil, showingOriginal: false, changes: [],
-                                   sessionID: UUID(), caution: RecoveryReason.uncertainWrite.explanation, practice: false,
+                                   sessionID: UUID(), appName: "Mail", caution: RecoveryReason.uncertainWrite.explanation, practice: false,
                                    date: Date(timeIntervalSince1970: 1_796_302_800)),
                          HeldWords(text: "Can we move the planning call to Thursday afternoon? Mornings are full this week.", alternate: nil,
-                                   showingOriginal: false, changes: [], sessionID: UUID(), caution: nil, practice: false,
+                                   showingOriginal: false, changes: [], sessionID: UUID(), appName: "Slack", caution: nil, practice: false,
                                    date: Date(timeIntervalSince1970: 1_796_303_400))]
         }
         if state == "recovery" || state == "practice-recovery" || state == "recovery-dictionary" || state == "recovery-earlier" {
@@ -2649,6 +2749,7 @@ final class AppModel: ObservableObject {
             // The same step as a dictation result: with no dictionary in use, the words are unchanged.
             let id = session.begin()!; _ = session.recover(dictionaryMatcher.apply(to: words), id: id)
             recoveryReason = .focusChanged; recoveryDetail = RecoveryReason.focusChanged.explanation
+            if state == "recovery-earlier" { recoveryAppName = "Notes" }
         } else if state == "recording" || state == "dictionary-recording" || state.hasPrefix("recording-") {
             let id = session.begin()!; _ = session.recording(id); elapsed = 12; level = 0.45; audioFlowing = true
             // The pill's warning once Within knows it won't type into the app in front.

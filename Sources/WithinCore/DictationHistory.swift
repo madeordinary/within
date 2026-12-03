@@ -26,13 +26,42 @@ public enum HistoryRetention: String, CaseIterable, Codable, Sendable {
     public static func restored(from value: String?) -> HistoryRetention? { value.flatMap(Self.init(rawValue:)) }
 }
 
-/// Only final dictated text and its time: no audio, destination, window title, or field content.
+/// What happened to a dictation kept in history.
+public enum HistoryOutcome: String, Codable, Sendable {
+    /// Written into the field it was meant for, at dictation or by Return.
+    case inserted
+    /// Copied from review.
+    case copied
+    /// Waiting for review: saved as soon as it went there, so it outlives a quit. Copy or Return updates it; Discard removes it.
+    case review
+}
+
+/// Dictated text, its time, the name of the app it was meant for and what happened. No audio, window title or field
+/// content. Entries from builds before 25 have no app or outcome.
 public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
     public let id: UUID
     public let date: Date
     public let text: String
-    public init(id: UUID = UUID(), date: Date, text: String) {
-        self.id = id; self.date = date; self.text = text
+    /// The app's name as macOS shows it, such as "Slack"; nil when there was none.
+    public let app: String?
+    public let outcome: HistoryOutcome?
+    /// A random ID linking an entry kept for review to its dictation, so review's Copy, Return or Discard can update or
+    /// remove it. Only review entries keep one. Never shown.
+    public let dictation: UUID?
+    public init(id: UUID = UUID(), date: Date, text: String, app: String? = nil, outcome: HistoryOutcome? = nil, dictation: UUID? = nil) {
+        let name = app?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.id = id; self.date = date; self.text = text; self.app = name?.isEmpty == false ? name : nil
+        self.outcome = outcome; self.dictation = outcome == .review ? dictation : nil
+    }
+
+    /// Where the words went, as History shows it beside the time.
+    public var placeLabel: String? {
+        switch outcome {
+        case .inserted?: return app.map { "Inserted into \($0)" } ?? "Inserted"
+        case .copied?: return app.map { "Copied · meant for \($0)" } ?? "Copied"
+        case .review?: return app.map { "Kept for review · \($0)" } ?? "Kept for review"
+        case nil: return nil
+        }
     }
 }
 
@@ -51,15 +80,43 @@ public enum HistoryPolicy {
         return sorted.filter { $0.date > cutoff }
     }
 
-    public static func adding(_ text: String, at date: Date, to entries: [HistoryEntry], retention: HistoryRetention) -> [HistoryEntry] {
+    public static func adding(_ text: String, at date: Date, to entries: [HistoryEntry], retention: HistoryRetention,
+                              app: String? = nil, outcome: HistoryOutcome? = nil, dictation: UUID? = nil) -> [HistoryEntry] {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard retention.keepsHistory, !clean.isEmpty else { return prune(entries, now: date, retention: retention) }
-        return prune(entries + [HistoryEntry(date: date, text: clean)], now: date, retention: retention)
+        let entry = HistoryEntry(date: date, text: clean, app: app, outcome: outcome, dictation: dictation)
+        return prune(entries + [entry], now: date, retention: retention)
     }
 
+    /// A dictation kept for review was copied or inserted: its entry takes the words used and the new outcome, keeping
+    /// its place and time. Without such an entry (history turned on since, or already pruned), a new one is added.
+    public static func resolving(_ dictation: UUID, to outcome: HistoryOutcome, text: String, app: String?, at date: Date,
+                                 in entries: [HistoryEntry], retention: HistoryRetention) -> [HistoryEntry] {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // An entry already past retention doesn't count: the action is recorded afresh, whenever cleanup last ran.
+        let live = prune(entries, now: date, retention: retention)
+        guard let index = live.firstIndex(where: { $0.dictation == dictation && $0.outcome == .review }) else {
+            return adding(text, at: date, to: live, retention: retention, app: app, outcome: outcome, dictation: dictation)
+        }
+        guard retention.keepsHistory, !clean.isEmpty else { return live }
+        var updated = live
+        let old = live[index]
+        updated[index] = HistoryEntry(id: old.id, date: old.date, text: clean, app: app ?? old.app, outcome: outcome)
+        return prune(updated, now: date, retention: retention)
+    }
+
+    /// Discarded words are never kept: removes the entry a dictation got while it waited for review.
+    public static func removingReview(of dictation: UUID, from entries: [HistoryEntry]) -> [HistoryEntry] {
+        entries.filter { !($0.dictation == dictation && $0.outcome == .review) }
+    }
+
+    /// Searches the words and the app's name.
     public static func matching(_ entries: [HistoryEntry], query: String) -> [HistoryEntry] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !needle.isEmpty else { return entries }
-        return entries.filter { $0.text.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
+        return entries.filter {
+            $0.text.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+                || $0.app?.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+        }
     }
 }
