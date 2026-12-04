@@ -31,7 +31,7 @@ func renderPreviews(to directory: URL) throws {
         return AppWindowView(model: model, navigation: navigation, togglePractice: { _ in })
     }
     for state in ["setup", "ready", "model-error", "missing-input", "permission", "recovery", "recovery-earlier", "earlier-words", "recording",
-                  "recording-no-field", "recording-no-access", "recording-cant-type", "practice", "practice-empty", "practice-empty-toggle", "history", "history-confirm", "history-empty", "history-off", "notes", "notes-not-saved", "note-recording", "notes-empty", "update-available",
+                  "recording-no-field", "recording-no-access", "recording-cant-type", "pill-inserted", "pill-review", "pill-no-speech", "pill-failed", "settings-general-insert-last", "practice", "practice-empty", "practice-empty-toggle", "history", "history-confirm", "history-empty", "history-off", "notes", "notes-not-saved", "note-recording", "notes-empty", "update-available",
                   "recovery-dictionary", "inserted-dictionary", "practice-dictionary",
                   "dictionary", "dictionary-empty", "dictionary-unreadable", "dictionary-recording", "dictation-dictionary-unreadable",
                   "home-meeting-recording", "home-meeting-paused", "home-meeting-refused", "home-meeting-finishing", "notes-meeting",
@@ -67,8 +67,11 @@ func renderPreviews(to directory: URL) throws {
                 // Settings → Dictionary with the developer default on; "dictionary" is the section's own render.
                 model.settingsSection = "Dictionary"
                 try render(state == "dictionary" ? "within-settings-dictionary\(dark ? "-dark" : "")" : name, view: SettingsWindowView(model: model), size: settingsTall, dark: dark)
-            case "recording", "recording-no-field", "recording-no-access", "recording-cant-type":
+            case "recording", "recording-no-field", "recording-no-access", "recording-cant-type", "pill-inserted", "pill-review", "pill-no-speech", "pill-failed":
                 try render(name, view: PillView(model: model), size: NSSize(width: PillView.width, height: PillView.height), dark: dark)
+            case "settings-general-insert-last":
+                model.settingsSection = "General"
+                try render(name, view: SettingsWindowView(model: model), size: settingsSize, dark: dark)
             case "practice", "practice-empty", "practice-empty-toggle", "practice-dictionary": try render(name, view: shell(model, .home, practice: true), size: NSSize(width: 900, height: 900), dark: dark)
             case "notes", "notes-not-saved", "note-recording", "notes-empty", "notes-meeting": try render(name, view: shell(model, .notes), size: shellSize, dark: dark)
             case "settings-privacy-saved-meetings", "settings-privacy-saved-meetings-days30", "settings-privacy-meetings-unlistable", "settings-privacy-saved-meetings-backups",

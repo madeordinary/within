@@ -22,6 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var actionItem: NSMenuItem?
     private var cancelItem: NSMenuItem?
     private var reviewItem: NSMenuItem?
+    private var insertLastItem: NSMenuItem?
     private var originalItem: NSMenuItem?
     private var quitItem: NSMenuItem?
     /// File → New Meeting…, which takes ⌘N only while the Meetings space shows, as Notes' own button does there.
@@ -214,6 +215,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         actionItem = item("Start Dictation", #selector(toggleDictation)); menu.addItem(actionItem!)
         cancelItem = item("Cancel Dictation", #selector(cancelDictation)); menu.addItem(cancelItem!)
         reviewItem = item("Review Pending Words…", #selector(reviewWords)); menu.addItem(reviewItem!)
+        insertLastItem = item("Insert Last Dictation", #selector(insertLastDictation)); menu.addItem(insertLastItem!)
         originalItem = item("Show Original Transcription…", #selector(showOriginal)); menu.addItem(originalItem!)
         menu.addItem(.separator()); menu.addItem(item("Open Within…", #selector(openWithin)))
         quitItem = item("Quit Within", #selector(quit))
@@ -285,6 +287,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc private func toggleDictation() { if model.isActive { model.stop() } else { model.startFromCurrentWindow() } }
     @objc private func cancelDictation() { model.cancel() }
     @objc private func reviewWords() { showRecoveryWindow() }
+    /// The app that was in front before the menu opened stays in front, so the words go to its focused field.
+    @objc private func insertLastDictation() { model.insertLast() }
     /// Opens the Dictation row, where the clipboard is disclosed before Copy; it never copies by itself.
     @objc private func showOriginal() { showMainWindow(); model.lastChangeFocusRequested = true }
     @objc private func openWithin() { showMainWindow() }
@@ -561,7 +565,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         refreshMeetingStartSheet()
     }
     /// The pill belongs to dictation only; a note or a meeting shows its recording elsewhere.
-    static func showsPill(_ model: AppModel) -> Bool { model.activeCapture == .dictation }
+    /// After a dictation it stays a moment longer to show the result.
+    static func showsPill(_ model: AppModel) -> Bool {
+        model.activeCapture == .dictation || (model.activeCapture == .none && model.pillOutcome != nil)
+    }
     struct StatusAppearance: Equatable { let symbol: String, description: String, toolTip: String }
     /// The status item's symbol, the sentence VoiceOver reads for it and its tooltip. A meeting says its own state, so a
     /// paused meeting never looks like dictation waiting.
@@ -595,6 +602,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let meeting = model.activeCapture == .meeting
         actionItem?.isHidden = meeting; cancelItem?.isHidden = meeting
         reviewItem?.isHidden = !model.hasWordsToReview
+        // Like Review Pending Words…, shown only when there's something to insert.
+        insertLastItem?.isEnabled = model.canInsertLast
+        insertLastItem?.isHidden = meeting || !model.canInsertLast
+        // A reminder of the registered hot key; shown only when registration succeeded.
+        insertLastItem?.keyEquivalent = model.insertLastShortcutActive ? "v" : ""
+        insertLastItem?.keyEquivalentModifierMask = [.control, .command]
         originalItem?.isHidden = model.lastDictationChange == nil
         quitItem?.title = finishingMeetingToQuit ? Self.finishingTitle : "Quit Within"
         quitItem?.isEnabled = !finishingMeetingToQuit
@@ -615,7 +628,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let reminder = model.meetingReminder
         for menuItem in [items.reminderStart, items.reminderSnooze, items.reminderDismiss] { menuItem.isHidden = reminder == nil }
         items.reminderStart.title = "Start \(reminder?.app.name ?? MeetingApp.zoom.name) Notes…"
-        let dictation = [actionItem, cancelItem, reviewItem, originalItem].contains { $0?.isHidden == false }
+        let dictation = [actionItem, cancelItem, reviewItem, insertLastItem, originalItem].contains { $0?.isHidden == false }
         items.groupSeparator.isHidden = !((open || recovered) && reminder != nil)
         items.dictationSeparator.isHidden = !((open || recovered || reminder != nil) && dictation)
     }

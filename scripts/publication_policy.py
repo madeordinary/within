@@ -84,12 +84,14 @@ Sources/WithinCore/SessionState.swift
 Sources/WithinCore/ShortcutGesture.swift
 Sources/WithinCore/UpdateCheck.swift
 Sources/WithinCore/WriteVerification.swift
+Sources/WithinCore/RecentDictation.swift
 THIRD_PARTY_NOTICES.md
 Tests/AudioBufferStress/main.c
 Tests/Tooling/test_publication.py
 Tests/WithinCoreTests/ClipboardLeaseTests.swift
 Tests/WithinCoreTests/DictationHistoryTests.swift
 Tests/WithinCoreTests/InsertionTrialTests.swift
+Tests/WithinCoreTests/RecentDictationTests.swift
 Tests/WithinCoreTests/IntegrityTests.swift
 Tests/WithinCoreTests/MeetingCaptureTests.swift
 Tests/WithinCoreTests/MeetingExportTests.swift

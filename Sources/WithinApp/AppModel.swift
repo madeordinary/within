@@ -45,6 +45,12 @@ final class AppModel: ObservableObject {
     @Published private(set) var isPracticeSession = false
     @Published var compatibilityPaste: Bool { didSet { guard !previewMode else { return }; UserDefaults.standard.set(compatibilityPaste, forKey: "compatibilityPaste") } }
     @Published var mode: ActivationMode { didSet { guard !previewMode else { return }; UserDefaults.standard.set(mode.rawValue, forKey: "activationMode") } }
+    /// Insert Last Dictation on Control–Command–V. Off by default: a global shortcut takes that key from every app.
+    @Published private(set) var insertLastShortcutEnabled = false
+    @Published private(set) var insertLastShortcutMessage = ""
+    /// Whether ⌃⌘V is actually registered, for the menu bar's reminder.
+    @Published private(set) var insertLastShortcutActive = false
+    private var layoutObserver: NSObjectProtocol?
     @Published private(set) var dictationShortcut: DictationShortcut
     @Published private(set) var editingShortcut = false
     /// Which window's recorder sheet holds the edit, so the other window can wait and the right sheet is raised.
@@ -168,7 +174,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var checkingForUpdates = false
     private var updateInstaller: UpdateInstaller?
     var readyToInstallUpdate: Bool {
-        phase == .ready && heldWords.isEmpty && !workerBusy && !modelBusy && !editingShortcut && !meetings.isOpen && !meetingNeedsSaveToQuit
+        phase == .ready && heldWords.isEmpty && !workerBusy && !modelBusy && !editingShortcut && !insertingLast && !meetings.isOpen && !meetingNeedsSaveToQuit
             && unsavedNoteIDs.isEmpty && noteSaveTasks.isEmpty
     }
 
@@ -290,7 +296,7 @@ final class AppModel: ObservableObject {
     var pendingText: String { session.transcript ?? "" }
     var shortcutLabel: String { dictationShortcut.displayName }
     var canStart: Bool { phase == .ready && readyToRecord }
-    private var readyToRecord: Bool { !editingShortcut && !workerBusy && modelInstalled && modelVerified && !modelBusy && microphoneAllowed && selectedInputAvailable }
+    private var readyToRecord: Bool { !editingShortcut && !insertingLast && !workerBusy && modelInstalled && modelVerified && !modelBusy && microphoneAllowed && selectedInputAvailable }
     /// Words waiting for review can move to Earlier words so another dictation starts: not while Return is writing them,
     /// and not past the limit, when the review page opens as before.
     var canHoldPendingWords: Bool { phase == .recovery && !returning && heldWords.count < Self.heldWordsLimit && readyToRecord }
@@ -301,7 +307,7 @@ final class AppModel: ObservableObject {
         return devices.first(where: { $0.id == microphoneUID })?.name ?? "Selected microphone unavailable"
     }
     var targetName: String { target?.appName ?? "original app" }
-    var canReturn: Bool { recoveryReason?.permitsReturn == true && target != nil && !returning }
+    var canReturn: Bool { recoveryReason?.permitsReturn == true && target != nil && !returning && !insertingLast }
     var isActive: Bool { phase == .preparing || phase == .recording }
     var hasActivePracticeSession: Bool { isPracticeSession && (isActive || phase == .transcribing) }
     var startsInPractice: Bool { practiceAreaIsActive?() == true }
@@ -352,6 +358,7 @@ final class AppModel: ObservableObject {
         soundsEnabled = UserDefaults.standard.bool(forKey: "soundsEnabled")
         muteOutputWhileDictating = UserDefaults.standard.bool(forKey: "muteOutputWhileDictating")
         compatibilityPaste = UserDefaults.standard.bool(forKey: "compatibilityPaste")
+        insertLastShortcutEnabled = UserDefaults.standard.bool(forKey: "insertLastShortcut")
         mode = ActivationMode(rawValue: UserDefaults.standard.string(forKey: "activationMode") ?? "hold") ?? .hold
         dictationShortcut = .restored(from: UserDefaults.standard.data(forKey: "dictationShortcut"), legacyAlternate: UserDefaults.standard.bool(forKey: "alternateShortcut"))
         microphoneUID = UserDefaults.standard.string(forKey: "microphoneUID") ?? ""
@@ -435,7 +442,15 @@ final class AppModel: ObservableObject {
             lastErrorCode = "audio_input_interrupted"
             forcedRecovery = "Audio input was interrupted. Review the words captured before it stopped."; stop(cause: .inputChanged)
         }
+        shortcut.onInsertLast = { [weak self] in self?.insertLast() }
         registerShortcut()
+        if !previewMode {
+            // The V key moves with the keyboard layout.
+            layoutObserver = DistributedNotificationCenter.default().addObserver(
+                forName: Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String), object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.registerInsertLastShortcut() }
+            }
+        }
         refreshPermissions()
         installLifecycleObservers()
         modelTask = Task { [weak self] in
@@ -456,13 +471,17 @@ final class AppModel: ObservableObject {
 
     func registerShortcut() {
         guard !previewMode, !editingShortcut else { return }
+        // The dictation shortcut comes first; Insert Last Dictation's key is registered after it, every time.
+        shortcut.unregisterInsertLast()
         shortcutAvailable = shortcut.register(dictationShortcut)
         shortcutRegistrationPending = false
+        registerInsertLastShortcut()
     }
     func beginShortcutEditing(inSettingsWindow: Bool = false) -> Bool {
-        guard phase == .ready, !workerBusy, !editingShortcut else { return false }
+        guard phase == .ready, !workerBusy, !editingShortcut, !insertingLast else { return false }
         editingShortcut = true; shortcutEditInSettingsWindow = inSettingsWindow; shortcutMessage = ""
-        if !previewMode { shortcut.unregisterDictation() }
+        // Both hot keys step aside so the recorder sees every press; ending the edit registers them again.
+        if !previewMode { shortcut.unregisterDictation(); shortcut.unregisterInsertLast(); insertLastShortcutActive = false }
         gesture = ShortcutGesture(); shortcutActivationID = nil
         notify(); return true
     }
@@ -583,7 +602,7 @@ final class AppModel: ObservableObject {
 
     /// The dictation shortcut went down. Another capture refuses it with its own reason.
     func shortcutPressed(at eventUptime: TimeInterval? = nil) {
-        guard !editingShortcut else { return }
+        guard !editingShortcut, !insertingLast else { return }
         guard !isRecordingNote else { refuseDictationDuringNote(); return }
         guard !meetings.isOpen else { refuseDictationDuringMeeting(); return }
         switch gesture.down(mode: mode, isActive: isActive) {
@@ -598,7 +617,7 @@ final class AppModel: ObservableObject {
         start(practice: startsInPractice)
     }
     func start(practice: Bool, fromShortcut: Bool = false, eventUptime: TimeInterval? = nil) {
-        guard !editingShortcut else { return }
+        guard !editingShortcut, !insertingLast else { return }
         guard !isRecordingNote else { refuseDictationDuringNote(); return }
         guard !meetings.isOpen else { refuseDictationDuringMeeting(); return }
         let requestedAt = ContinuousClock.now
@@ -625,6 +644,8 @@ final class AppModel: ObservableObject {
             notify()
             return
         }
+        // A new dictation replaces the last one's result on the pill.
+        clearPillOutcome()
         startupDiagnostics.begin(trigger: fromShortcut ? (mode == .hold ? .holdShortcut : .tapShortcut) : .control,
             practice: practice, at: requestedAt, recognitionDelay: recognitionDelay)
         startupDiagnostics.mark(.permissionsReady)
@@ -739,6 +760,7 @@ final class AppModel: ObservableObject {
                     session.finish(id)
                     message = forcedRecovery == nil ? "No speech detected. Try again when you’re ready." : "Recording stopped before any words were captured. Check the microphone and try again."
                     releaseTarget(); announce(message)
+                    if !practice { flashOutcome(forcedRecovery == nil ? .noSpeech : .failed) }
                 }
                 else if practice {
                     outcome = .practice
@@ -776,6 +798,7 @@ final class AppModel: ObservableObject {
                         message = "Your selected microphone is unavailable. Reconnect it or choose another in Settings."
                     }
                     announce(message)
+                    if !(error is CancellationError), !practice { flashOutcome(.failed) }
                 }
             }
             recordTiming(outcome, audioSeconds: capturedSeconds)
@@ -877,6 +900,8 @@ final class AppModel: ObservableObject {
         worker?.cancel(); session.cancel(); trial.discard(); releaseTarget()
         recoveryReason = nil; recoveryDetail = ""; recoveryAppName = nil; level = 0; message = reason
         dismissRecovery?(); notify(); announce(message)
+        // A fault, not a choice: the pill says so, as it does for other failures.
+        if !isRecordingNote, !isPracticeSession, [.noAudio, .microphonePermission, .secureInput].contains(cause) { flashOutcome(.failed) }
     }
     private func recordStop(_ cause: RecordingStopCause, hardwareChord: ShortcutChordState? = nil) {
         guard isActive || phase == .transcribing, stopDiagnostics.lastStop == nil else { return }
@@ -896,6 +921,7 @@ final class AppModel: ObservableObject {
                 // As during recording: words meant for a protected field are discarded, never shown.
                 trial.discard(); session.finish(id); releaseTarget()
                 message = "Dictation is unavailable in protected fields. Your words were discarded."; announce(message)
+                if !isPracticeSession { flashOutcome(.failed) }
                 return .canceled
             }
             if target != nil || pendingCapture == nil { break }
@@ -933,9 +959,12 @@ final class AppModel: ObservableObject {
             announce(result.changed ? "Dictation inserted. Your dictionary made \(Self.count(result.changes.count, "change"))." : "Dictation inserted")
             recordHistory(text, practice: isPracticeSession, app: app, outcome: .inserted, dictation: id)
             if result.changed { keepLastDictationChange(original: result.original, changes: result.changes, sessionID: id) }
+            if !isPracticeSession { setRecentDictation(text, sessionID: id); flashOutcome(.inserted) }
             return .inserted
         } else {
             lastInsertion = nil
+            // The newest dictation is now the one waiting; Insert Last Dictation uses it until it's resolved.
+            if !isPracticeSession { clearRecentDictation() }
             suspendEscapeShortcut()
             _ = session.recover(result, id: id)
             keepPendingForReview(text, id: id)
@@ -944,6 +973,7 @@ final class AppModel: ObservableObject {
             lastErrorCode = recoveryReason?.rawValue ?? "insertion_unconfirmed"
             recoveryDetail = forcedRecovery ?? recoveryReason.map(recoveryExplanation) ?? "Your words are ready for review."
             message = "Your words are here."; notify(); showRecovery?(); announce("Your dictation is ready for review")
+            if !isPracticeSession { flashOutcome(.review) }
             return .recovery
         }
     }
@@ -952,7 +982,7 @@ final class AppModel: ObservableObject {
         deliveryDiagnostics.mark(.targetRechecked); return evidence
     }
     func returnToOriginal() {
-        guard canReturn, !workerBusy, let target, let id = session.id else { return }
+        guard canReturn, !workerBusy, !insertingLast, let target, let id = session.id else { return }
         returning = true
         recoveryActionEpoch += 1
         let epoch = recoveryActionEpoch
@@ -976,9 +1006,9 @@ final class AppModel: ObservableObject {
                     if recoveryActionEpoch != epoch {
                         if case .recovery(let reason) = trial.phase { recoveryReason = reason; recoveryDetail = recoveryExplanation(reason) }
                         if trial.phase == .inserted {
-                            let words = pendingText, original = session.originalTranscription, changes = session.dictionaryChanges
+                            let words = pendingText
+                            // Lock or sleep cleared what Within remembers; a late confirmation doesn't bring it back.
                             clearResolved(); resolveHistory(id, to: .inserted, text: words, app: target.capturedAppName, practice: isPracticeSession)
-                            if let original { keepLastDictationChange(original: original, changes: changes, sessionID: id) }
                         }
                         return
                     }
@@ -992,6 +1022,8 @@ final class AppModel: ObservableObject {
                 clearResolved(); message = "Inserted into the original field."; announce(message)
                 resolveHistory(id, to: .inserted, text: words, app: target.capturedAppName, practice: isPracticeSession)
                 if let original { keepLastDictationChange(original: original, changes: changes, sessionID: id) }
+                if !isPracticeSession { setRecentDictation(words, sessionID: id) }
+                flashOutcome(.inserted)
             }
             else {
                 if case .recovery(let reason) = trial.phase { recoveryReason = reason; recoveryDetail = recoveryExplanation(reason) }
@@ -1000,19 +1032,22 @@ final class AppModel: ObservableObject {
         }
     }
     func copyPending(pasteboard: NSPasteboard = .general) {
-        guard phase == .recovery, !workerBusy, !returning, !pendingText.isEmpty, let id = session.id else { return }
+        guard phase == .recovery, !workerBusy, !returning, !insertingLast, !pendingText.isEmpty, let id = session.id else { return }
         pasteboard.clearContents()
         let words = pendingText, original = session.originalTranscription, changes = session.dictionaryChanges, app = recoveryAppName
         if pasteboard.setString(words, forType: .string) {
             clearResolved(); message = "Copied. Your clipboard may sync through macOS."; announce("Copied to clipboard")
             resolveHistory(id, to: .copied, text: words, app: app, practice: isPracticeSession)
-            if let original { keepLastDictationChange(original: original, changes: changes, sessionID: id) }
+            if !isPracticeSession {
+                if let original { keepLastDictationChange(original: original, changes: changes, sessionID: id) }
+                setRecentDictation(words, sessionID: id)
+            }
         }
         else { recoveryDetail = "Copy failed. Your words are still here." }
     }
     /// Shows the other version of the pending words; Return and Copy use whichever is showing.
     func switchPendingWords() {
-        guard phase == .recovery, !workerBusy, !returning, session.switchPendingWords() else { return }
+        guard phase == .recovery, !workerBusy, !returning, !insertingLast, session.switchPendingWords() else { return }
         announce(session.showingOriginal ? "Showing original transcription" : "Showing your spellings")
     }
     func discard() {
@@ -1023,6 +1058,9 @@ final class AppModel: ObservableObject {
     /// session, so a confirmed Copy or Return always finishes, and the words can't be used twice.
     private func clearResolved() {
         session.cancel(); trial.discard(); releaseTarget(); recoveryReason = nil; recoveryDetail = ""; recoveryAppName = nil
+        pendingCaution = nil
+        // "Words waiting for review" would no longer be true.
+        if pillOutcome == .review { clearPillOutcome() }
         // Earlier words keep the review page open.
         if heldWords.isEmpty { dismissRecovery?() }
         message = "Ready when you are."; notify()
@@ -1030,13 +1068,14 @@ final class AppModel: ObservableObject {
     /// With History on, words waiting for review are kept there at once, marked with the app they were meant for, so a
     /// quit can't lose them.
     func keepPendingForReview(_ text: String, id: UUID) {
+        pendingCaution = nil
         recoveryAppName = target?.capturedAppName ?? blockedAppName
         recordHistory(text, practice: isPracticeSession, app: recoveryAppName, outcome: .review, dictation: id)
     }
     /// Discard on the review page: the words go, and so does the entry History kept while they waited.
     func discardPendingWords() {
         // A model unloading meanwhile doesn't touch these words, so a confirmed Discard still goes through.
-        guard phase == .recovery, !returning, !workerBusy || unloading else { return }
+        guard phase == .recovery, !returning, !insertingLast, !workerBusy || unloading else { return }
         // The History entry goes first: if it can't be removed, the words stay here rather than coming back later.
         if let id = session.id, !forgetReview(of: id) {
             recoveryDetail = "Within couldn’t remove these words from History, so they’re still here. Try again."
@@ -1055,8 +1094,9 @@ final class AppModel: ObservableObject {
         // The caution comes from why the words are pending, not from text on the page that a failed Copy may have replaced.
         heldWords.append(HeldWords(text: pendingText, alternate: session.alternateTranscript, showingOriginal: session.showingOriginal,
                                    changes: session.dictionaryChanges, sessionID: session.id ?? UUID(), appName: recoveryAppName,
-                                   caution: recoveryReason == .uncertainWrite ? RecoveryReason.uncertainWrite.explanation : nil,
+                                   caution: recoveryReason == .uncertainWrite ? pendingCaution ?? RecoveryReason.uncertainWrite.explanation : nil,
                                    practice: isPracticeSession, date: Date()))
+        pendingCaution = nil
         heldMessage = ""
         recoveryActionEpoch += 1
         pendingTarget?.stopObserving()
@@ -1074,8 +1114,12 @@ final class AppModel: ObservableObject {
         heldMessage = ""
         message = "Copied. Your clipboard may sync through macOS."; announce("Copied to clipboard")
         resolveHistory(held.sessionID, to: .copied, text: held.text, app: held.appName, practice: held.practice)
+        // Insert Last Dictation keeps any newer dictation; these words are older than one started after they moved here.
+        if !held.practice, recentDictation.map({ $0.isExpired(at: Date()) }) ?? true || (recentDictatedAt ?? .distantFuture) < held.date {
+            setRecentDictation(held.text, sessionID: held.sessionID, dictatedAt: held.date)
+        }
         // A newer dictation's original stays: these words are older than any change kept after they moved here.
-        if let original = held.original, (lastDictationChange?.time ?? .distantPast) <= held.date {
+        if !held.practice, let original = held.original, (lastDictationChange?.time ?? .distantPast) <= held.date {
             keepLastDictationChange(original: original, changes: held.changes, sessionID: held.sessionID)
         }
         if !hasWordsToReview { dismissRecovery?() }
@@ -1203,9 +1247,8 @@ final class AppModel: ObservableObject {
         else {
             switch initialBlock {
             case nil: hint = nil
-            case .noTextField?: hint = "No text field"
-            // The recovery window names the reason, such as missing Accessibility access; the pill stays short.
-            default: hint = "Can’t type here"
+            // Says what happens to the words; the review page names the reason, such as missing Accessibility access.
+            default: hint = "Kept for review"
             }
         }
         guard typingHint != hint else { return }
@@ -1214,6 +1257,205 @@ final class AppModel: ObservableObject {
         if hint != nil, phase == .recording, audioFlowing { announce(Self.typingHintSpoken) }
     }
     static let typingHintSpoken = "Within can’t type into this app. Your words will wait in Within."
+
+    // MARK: Pill outcome
+
+    /// What the pill shows for a moment after a dictation ends, so the result is clear without opening Within.
+    enum PillOutcome: Equatable { case inserted, review, noSpeech, failed, checkField, notInserted }
+    @Published private(set) var pillOutcome: PillOutcome?
+    private var pillOutcomeTask: Task<Void, Never>?
+    /// Long enough to read; a result that needs attention stays a little longer.
+    static func pillOutcomeDuration(_ outcome: PillOutcome) -> Duration {
+        outcome == .inserted || outcome == .noSpeech ? .milliseconds(1400) : .milliseconds(2400)
+    }
+    func flashOutcome(_ outcome: PillOutcome) {
+        pillOutcomeTask?.cancel()
+        pillOutcome = outcome; notify()
+        pillOutcomeTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.pillOutcomeDuration(outcome))
+            guard !Task.isCancelled, let self else { return }
+            pillOutcome = nil; pillOutcomeTask = nil; notify()
+        }
+    }
+    private func clearPillOutcome() {
+        pillOutcomeTask?.cancel(); pillOutcomeTask = nil
+        // The panel hides at once, even when the start then stops short without another update.
+        if pillOutcome != nil { pillOutcome = nil; notify() }
+    }
+
+    // MARK: Insert Last Dictation
+
+    /// The newest dictation's words, in memory only, for five minutes. Never saved; gone on lock, sleep and quit, and
+    /// while newer words wait for review (those are what Insert Last Dictation uses then).
+    private(set) var recentDictation: RecentDictation?
+    private var recentDictationExpiry: Task<Void, Never>?
+    @Published private(set) var insertingLast = false
+    /// A lock or sleep during an insert stops a checked write from finishing.
+    private var insertLastEpoch = 0
+    /// Bumped when History entries are deleted, cleared or turned off, so a write confirmed afterwards doesn't put
+    /// those words back.
+    private var historyRemovalEpoch = 0
+    private var recentDictatedAt: Date?
+    /// Insert Last Dictation's own caution, naming the app it couldn't confirm, kept if the words move to Earlier words.
+    private var pendingCaution: String?
+    /// The field Insert Last Dictation is writing to, watched for app switches until the write ends.
+    private weak var insertLastTarget: AccessibilityTarget?
+
+    /// `dictatedAt` orders dictations: Earlier words carry when they were set aside, anything else is newer than them.
+    func setRecentDictation(_ text: String, sessionID: UUID, dictatedAt: Date = Date()) {
+        recentDictationExpiry?.cancel(); recentDictationExpiry = nil
+        recentDictation = RecentDictation(text: text, sessionID: sessionID)
+        recentDictatedAt = recentDictation == nil ? nil : dictatedAt
+        if recentDictation != nil {
+            recentDictationExpiry = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(RecentDictation.lifetime))
+                guard !Task.isCancelled else { return }
+                self?.expireRecentDictation(sessionID: sessionID)
+            }
+        }
+        notify()
+    }
+    /// The five-minute limit. An earlier dictation's timer never clears a later one.
+    func expireRecentDictation(sessionID: UUID) {
+        guard recentDictation?.sessionID == sessionID else { return }
+        clearRecentDictation()
+    }
+    private func clearRecentDictation() {
+        recentDictationExpiry?.cancel(); recentDictationExpiry = nil
+        recentDictatedAt = nil
+        if recentDictation != nil { recentDictation = nil; notify() }
+    }
+    /// Words waiting for review come first; otherwise the newest dictation, if it's under five minutes old.
+    var canInsertLast: Bool {
+        guard !insertingLast, !editingShortcut, activeCapture == .none else { return false }
+        if phase == .recovery { return !workerBusy && !returning && !pendingText.isEmpty && !isPracticeSession }
+        return phase == .ready && recentDictation.map { !$0.isExpired(at: Date()) } == true
+    }
+    static let insertLastUnavailable = "No recent dictation to insert. Within keeps the last one for 5 minutes."
+
+    /// Writes the newest dictation into the field in front, through Accessibility as a dictation would, never the
+    /// clipboard. Words waiting for review are resolved as inserted once the write is confirmed.
+    func insertLast() {
+        guard canInsertLast else {
+            if !insertingLast, !editingShortcut, activeCapture == .none, phase == .ready {
+                // A clock set back can expire the words before their timer does.
+                if recentDictation?.isExpired(at: Date()) == true { clearRecentDictation() }
+                message = Self.insertLastUnavailable; announce(message); flashOutcome(.notInserted)
+            }
+            return
+        }
+        let pendingID = phase == .recovery ? session.id : nil
+        guard let words = pendingID == nil ? recentDictation?.text : pendingText else { return }
+        // The destination is the field in front at the moment of the request, captured and watched from now on, so a
+        // later switch to another app or field stops the write. A Within panel holding the keyboard is never a target.
+        let captured: Result<(target: AccessibilityTarget, canReplaceSelection: Bool), TargetError> =
+            NSApp.keyWindow == nil ? AccessibilityTarget.capture(budget: .milliseconds(400)) : .failure(.blocked(.noTextField))
+        let target: AccessibilityTarget
+        switch captured {
+        case .success(let found): target = found.target
+        case .failure(let failure):
+            message = Self.insertLastRefusal(failure); announce(message); flashOutcome(.notInserted); return
+        }
+        insertingLast = true; insertLastTarget = target; notify()
+        let epoch = insertLastEpoch, historyEpoch = historyRemovalEpoch
+        Task { [weak self] in
+            defer { target.stopObserving(); self?.insertLastTarget = nil }
+            guard let self else { return }
+            defer { insertingLast = false; notify() }
+            let stillValid = { [weak self] () -> Bool in
+                guard let self, insertLastEpoch == epoch, activeCapture == .none, !editingShortcut else { return false }
+                // The keyboard must still be in that app: not in a Within panel, not in another app.
+                guard NSApp.keyWindow == nil,
+                      NSWorkspace.shared.frontmostApplication?.processIdentifier == target.application.processIdentifier else { return false }
+                return pendingID.map { self.session.isCurrent($0) && self.phase == .recovery } ?? true
+            }
+            guard stillValid() else { return }
+            let continuing = continuation(for: target)
+            let delivery = target.checksWrites ? await target.insertChecked(words, continuing: continuing, stillCurrent: stillValid)
+                                               : target.writeDirect(words, continuing: continuing)
+            let app = target.capturedAppName ?? "the app in front"
+            // A lock or sleep during the write: what was written still resolves the waiting words, but nothing is
+            // remembered, shown or announced afterwards.
+            let boundaryPassed = insertLastEpoch != epoch
+            let historyKept = historyRemovalEpoch == historyEpoch
+            if boundaryPassed {
+                guard let id = pendingID, session.isCurrent(id), phase == .recovery else { return }
+                if delivery.outcome == .confirmed {
+                    clearResolved()
+                    if historyKept { resolveHistory(id, to: .inserted, text: words, app: target.capturedAppName, practice: false) }
+                } else if delivery.outcome == .uncertain {
+                    trial.recover(.uncertainWrite); recoveryReason = .uncertainWrite
+                    recoveryDetail = "Within couldn’t confirm these words arrived in \(app). They may already be there, so check before using them again."
+                }
+                return
+            }
+            switch delivery.outcome {
+            case .confirmed:
+                remember(delivery.memory, in: target)
+                if let id = pendingID, session.isCurrent(id), phase == .recovery {
+                    let original = session.originalTranscription, changes = session.dictionaryChanges
+                    clearResolved()
+                    // History deleted or cleared during the write stays that way, and so do the words it removed.
+                    if historyKept {
+                        resolveHistory(id, to: .inserted, text: words, app: target.capturedAppName, practice: false)
+                        if let original { keepLastDictationChange(original: original, changes: changes, sessionID: id) }
+                        setRecentDictation(words, sessionID: id)
+                    }
+                }
+                message = "Inserted into \(app)."; announce("Last dictation inserted"); flashOutcome(.inserted)
+            case .uncertain:
+                lastInsertion = nil
+                message = "Within couldn’t confirm the words arrived in \(app). Check the field before trying again."
+                if let id = pendingID, session.isCurrent(id), phase == .recovery {
+                    trial.recover(.uncertainWrite); recoveryReason = .uncertainWrite
+                    recoveryDetail = "Within couldn’t confirm these words arrived in \(app). They may already be there, so check before using them again."
+                    pendingCaution = recoveryDetail
+                }
+                announce(message); flashOutcome(.checkField)
+            case .notApplied:
+                message = "Within couldn’t type into \(app). Nothing was typed."; announce(message); flashOutcome(.notInserted)
+            }
+            notify()
+        }
+    }
+
+    /// Why nothing was typed, and what to do next. Nothing is ever pasted instead.
+    static func insertLastRefusal(_ failure: TargetError) -> String {
+        switch failure {
+        case .blocked(.secureField): "Within doesn’t type into protected fields."
+        case .blocked(.permissionRequired): "Allow Accessibility for Within in System Settings to insert your words."
+        case .blocked(.noTextField), .blocked(.targetUnavailable), .noFocus: "Click into a text field in another app, then try Insert Last Dictation again."
+        case .unresponsive: "The app took too long to answer. Try Insert Last Dictation again."
+        case .blocked: "Within can’t type into this field. Nothing was typed."
+        }
+    }
+    func setInsertLastShortcut(_ enabled: Bool) {
+        insertLastShortcutEnabled = enabled
+        if !previewMode { UserDefaults.standard.set(enabled, forKey: "insertLastShortcut") }
+        registerInsertLastShortcut(); notify()
+    }
+    /// Registers Control–Command and the key that types "v" in the current layout, or says why it can't.
+    func registerInsertLastShortcut() {
+        guard !previewMode, !editingShortcut else { return }
+        defer { notify() }
+        insertLastShortcutMessage = ""; insertLastShortcutActive = false
+        guard insertLastShortcutEnabled else { shortcut.unregisterInsertLast(); return }
+        guard let key = CompatibilityPaste.commandVKeyCode() else {
+            shortcut.unregisterInsertLast()
+            insertLastShortcutMessage = "Within couldn’t find the V key in this keyboard layout. Use the menu bar item instead."
+            return
+        }
+        if !dictationShortcut.isModifierOnly, dictationShortcut.keyCode == key,
+           dictationShortcut.modifiers == DictationShortcut.control | DictationShortcut.command {
+            shortcut.unregisterInsertLast()
+            insertLastShortcutMessage = "Your dictation shortcut uses Control–Command–V. Choose another dictation shortcut, or use the menu bar item."
+            return
+        }
+        insertLastShortcutActive = shortcut.registerInsertLast(keyCode: key)
+        if !insertLastShortcutActive {
+            insertLastShortcutMessage = "Another app already uses Control–Command–V. Use the menu bar item, or turn that app’s shortcut off."
+        }
+    }
 
     // MARK: Original transcription
 
@@ -2146,8 +2388,9 @@ final class AppModel: ObservableObject {
     /// Records into one note. Text is committed when recording stops for any reason,
     /// and a disk checkpoint including confirmed live text is written every ten seconds.
     func startNoteRecording(_ noteID: UUID) {
-        guard !editingShortcut, !isRecordingNote, notes.contains(where: { $0.id == noteID }) else { return }
+        guard !editingShortcut, !insertingLast, !isRecordingNote, notes.contains(where: { $0.id == noteID }) else { return }
         guard !meetings.isOpen else { notesMessage = Self.meetingNoteRefusal; announce(notesMessage); return }
+        clearPillOutcome()
         // The full refresh keeps the device list current, so an unplugged microphone is named before Record fails.
         refreshPermissions()
         guard canStart else {
@@ -2311,7 +2554,7 @@ final class AppModel: ObservableObject {
         loadHistoryBeforeFirstChoice()
         confirmHistoryChoice()
         historyRetention = retention
-        if retention == .off { clearLastDictationChange() }
+        if retention == .off { clearLastDictationChange(); clearRecentDictation(); historyRemovalEpoch &+= 1 }
         if !previewMode { UserDefaults.standard.set(retention.rawValue, forKey: "historyRetention") }
         pruneHistory()
     }
@@ -2325,11 +2568,11 @@ final class AppModel: ObservableObject {
     /// Delete and Clear write the file first, so a failed write leaves the entry both on screen and on disk.
     func deleteHistoryEntry(_ id: UUID) {
         guard writeHistory(history.filter { $0.id != id }) else { return }
-        clearLastDictationChange(); announce("Dictation deleted from history")
+        clearLastDictationChange(); clearRecentDictation(); historyRemovalEpoch &+= 1; announce("Dictation deleted from history")
     }
     func clearHistory() {
         guard writeHistory([]) else { return }
-        clearLastDictationChange(); announce("History cleared")
+        clearLastDictationChange(); clearRecentDictation(); historyRemovalEpoch &+= 1; announce("History cleared")
     }
     /// Writes `entries` and only then shows them; false, with nothing changed, when the write fails.
     private func writeHistory(_ entries: [HistoryEntry]) -> Bool {
@@ -2448,6 +2691,8 @@ final class AppModel: ObservableObject {
             MainActor.assumeIsolated {
                 guard let self, let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
                 if let target = self.target, app.processIdentifier != target.application.processIdentifier { target.markFocusChanged() }
+                // Insert Last Dictation's field too: a switch away and back during its write stops it, as for dictation.
+                if let target = self.insertLastTarget, app.processIdentifier != target.application.processIdentifier { target.markFocusChanged() }
                 // Switching apps, even with Command-Tab, ends a wait for a field in the app that was in front.
                 if let pending = self.pendingCapture, app.processIdentifier != pending.app.processIdentifier { self.pendingCapture = nil }
                 // Switching to a text editor often immediately precedes the shortcut.
@@ -2492,6 +2737,7 @@ final class AppModel: ObservableObject {
     }
     func cancelForBoundary(_ reason: MeetingStretchEnd = .lockOrSleep) {
         clearLastDictationChange(); lastInsertion = nil; heldMessage = ""
+        clearRecentDictation(); insertLastEpoch &+= 1; clearPillOutcome()
         // First, before a note or meeting returns early: earlier words stay, out of sight, like pending words.
         if !heldWords.isEmpty { hideReviewForBoundary?() }
         meetingWatcher.lockOrSleep()
@@ -2607,7 +2853,9 @@ final class AppModel: ObservableObject {
     func configurePreview(_ state: String) {
         guard previewMode else { return }
         modelBusy = false; workerBusy = false
-        mode = .toggle; dictationShortcut = .controlShiftD; microphoneUID = "preview-input"
+        mode = .toggle; dictationShortcut = .controlShiftSpace; microphoneUID = "preview-input"
+        clearPillOutcome(); clearRecentDictation(); insertingLast = false; insertLastShortcutMessage = ""
+        insertLastShortcutEnabled = state == "settings-general-insert-last"; insertLastShortcutActive = insertLastShortcutEnabled
         historyRetention = nil; history = []; historyNeedsReconfirmation = false; historyUnsaved = false; recoveryAppName = nil
         automaticUpdateChecks = nil; updateResult = nil
         showsPersonalDictionary = false; dictionaryHasSetAside = false; dictionaryMessage = ""; replaceDictionary(with: .missing)
@@ -2756,6 +3004,10 @@ final class AppModel: ObservableObject {
             initialBlock = ["recording-no-field": .noTextField, "recording-no-access": .permissionRequired,
                             "recording-cant-type": .unknownSafety][state]
         }
+        // The pill's result for a moment after a dictation; no timer, so the render holds still.
+        if let outcome = ["pill-inserted": PillOutcome.inserted, "pill-review": .review, "pill-no-speech": .noSpeech, "pill-failed": .failed][state] {
+            pillOutcome = outcome
+        }
         if meetings.isOpen {
             // A capturing meeting holds the session as each of its stretches does, transcribing while it drains.
             if meetings.isCapturing, state != "home-meeting-between-stretches" {
@@ -2842,6 +3094,7 @@ final class AppModel: ObservableObject {
         meetings.emergencyStop()
         meetingWatcher.update(on: false)
         flushNoteEdits(); cancel(cause: .shutdown); clearLastDictationChange(); practiceChange = nil
+        clearRecentDictation(); clearPillOutcome(); insertLastEpoch &+= 1
         restoreOutputIfNeeded(); modelTask?.cancel(); shortcut.shutdown()
     }
 }

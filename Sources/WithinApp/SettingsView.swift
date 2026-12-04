@@ -127,7 +127,7 @@ struct ShortcutRecorderView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             Text("Choose your shortcut").font(.system(size: 24, weight: .semibold))
-            Text("Try Right Control, or a combination such as Control + Shift + D. Dictation is paused while you choose.")
+            Text("Try Right Control, or a combination such as Control + Shift + Space. Dictation is paused while you choose.")
                 .font(.system(size: 13)).foregroundStyle(Palette.secondary)
             VStack(spacing: 10) {
                 Text(candidate?.displayName ?? "Press your shortcut")
@@ -305,6 +305,15 @@ struct SettingsView: View {
                     row("Play start and stop sounds") {
                         Toggle("Play start and stop sounds", isOn: $model.soundsEnabled).labelsHidden().toggleStyle(.switch)
                     }
+                    Divider()
+                    row("Insert last dictation with ⌃⌘V", detail: "Puts your newest dictation, or words waiting for review, into the field you’re in, typed like a dictation and never through the clipboard. Within keeps the newest dictation in memory for 5 minutes. Also in the menu bar.") {
+                        Toggle("Insert last dictation with Control–Command–V", isOn: Binding(get: { model.insertLastShortcutEnabled }, set: model.setInsertLastShortcut))
+                            .labelsHidden().toggleStyle(.switch)
+                    }
+                    if !model.insertLastShortcutMessage.isEmpty {
+                        Label(model.insertLastShortcutMessage, systemImage: "exclamationmark.triangle").font(.system(size: 12))
+                            .foregroundStyle(Palette.warning).fixedSize(horizontal: false, vertical: true)
+                    }
                 }.withinSurface(padding: 16)
                 Text("Closing Within’s windows keeps it available in the Dock and menu bar. Quit Within exits the app completely.")
                     .font(.system(size: 12)).foregroundStyle(Palette.secondary)
@@ -383,9 +392,11 @@ struct SettingsView: View {
                 Divider()
                 Text("Within: MIT · FluidAudio: Apache 2.0\nParakeet TDT v3: CC BY 4.0\nCore ML conversion by Fluid Inference")
                     .font(.system(size: 12)).foregroundStyle(Palette.secondary)
-                Link("Source & app license ↗", destination: URL(string: "https://github.com/madeordinary/within")!).foregroundStyle(Palette.accent)
-                Link("FluidAudio source & license ↗", destination: URL(string: "https://github.com/FluidInference/FluidAudio")!).foregroundStyle(Palette.accent)
-                Text("Links open in your browser.").font(.system(size: 11)).foregroundStyle(Palette.secondary)
+                // One row, so About fits the Settings window without scrolling to Review diagnostics.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 18) { aboutLinks; Spacer(minLength: 8); linksNote }
+                    VStack(alignment: .leading, spacing: 12) { aboutLinks; linksNote }
+                }
                 UpdatesPanel(model: model).withinSurface(padding: 16)
                 Button("Review diagnostics…") { showingDiagnostics = true }
                 Text("Review content-free status, error and timing information, including up to the last 30 dictations since Within opened, before choosing to save a report. Nothing is sent automatically.")
@@ -495,6 +506,11 @@ struct SettingsView: View {
     private func page<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         ScrollView { VStack(alignment: .leading, spacing: 20, content: content).font(.system(size: 13)).padding(.horizontal, 32).padding(.vertical, 30).frame(maxWidth: .infinity, alignment: .leading) }
     }
+    @ViewBuilder private var aboutLinks: some View {
+        Link("Source & app license ↗", destination: URL(string: "https://github.com/madeordinary/within")!).foregroundStyle(Palette.accent)
+        Link("FluidAudio source & license ↗", destination: URL(string: "https://github.com/FluidInference/FluidAudio")!).foregroundStyle(Palette.accent)
+    }
+    private var linksNote: some View { Text("Links open in your browser.").font(.system(size: 11)).foregroundStyle(Palette.secondary) }
     private func heading(_ title: String, detail: String) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title).font(Typography.display(26)).accessibilityAddTraits(.isHeader)

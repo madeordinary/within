@@ -745,7 +745,7 @@ struct RecoveryView: View {
                 }.font(.system(size: 12)).foregroundStyle(Palette.secondary).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 8)
                 Button(model.session.showingOriginal ? "Use your spellings" : "Use original transcription", action: model.switchPendingWords)
-                    .quietAction().disabled(model.workerBusy || model.returning)
+                    .quietAction().disabled(model.workerBusy || model.returning || model.insertingLast)
             }
         }
         Text("These words stay here if you leave this page, close Within’s window or start another dictation.")
@@ -755,8 +755,8 @@ struct RecoveryView: View {
                 .disabled(!model.canReturn || model.workerBusy)
             Spacer()
             Button("Copy") { model.copyPending() }.primaryAction().focused($copyFocused)
-                .keyboardShortcut("c", modifiers: [.command, .shift]).disabled(model.workerBusy || model.returning)
-            Button("Discard…", role: .destructive) { discardingSession = model.session.id }.quietAction().disabled(model.workerBusy || model.returning)
+                .keyboardShortcut("c", modifiers: [.command, .shift]).disabled(model.workerBusy || model.returning || model.insertingLast)
+            Button("Discard…", role: .destructive) { discardingSession = model.session.id }.quietAction().disabled(model.workerBusy || model.returning || model.insertingLast)
         }
         Text("Copy uses your clipboard. Other apps, clipboard managers, and Universal Clipboard may read or sync these words.")
             .font(.system(size: 11)).foregroundStyle(Palette.secondary)
@@ -819,7 +819,39 @@ struct PillView: View {
     private var status: String {
         model.phase == .recording ? (model.audioFlowing ? model.typingHint ?? "Listening" : "Starting mic…") : model.phase == .preparing ? "Preparing…" : "Finishing…"
     }
+    /// After a dictation: the result for a moment, in place of the recording controls.
+    private var outcome: AppModel.PillOutcome? { Self.outcome(for: model) }
+    /// A new recording always shows its own controls, never the last result.
+    static func outcome(for model: AppModel) -> AppModel.PillOutcome? { model.activeCapture == .none ? model.pillOutcome : nil }
+    static func outcomeLook(_ outcome: AppModel.PillOutcome) -> (symbol: String, text: String) {
+        switch outcome {
+        case .inserted: ("checkmark.circle.fill", "Inserted")
+        case .review: ("tray.full.fill", "Words waiting for review")
+        case .noSpeech: ("mic.slash", "No speech heard")
+        case .failed: ("exclamationmark.triangle.fill", "Didn’t finish · open Within")
+        case .checkField: ("questionmark.circle.fill", "Check the field")
+        case .notInserted: ("xmark.circle.fill", "Nothing was inserted")
+        }
+    }
     var body: some View {
+        if let outcome { outcomeBody(outcome) } else { recordingBody }
+    }
+    private func outcomeBody(_ outcome: AppModel.PillOutcome) -> some View {
+        let look = Self.outcomeLook(outcome)
+        return HStack(spacing: 10) {
+            Image(systemName: look.symbol).font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(outcome == .inserted ? mint : outcome == .noSpeech ? .white.opacity(0.7) : amber)
+                .accessibilityHidden(true)
+            Text(look.text).font(.system(size: 13, weight: .medium)).lineLimit(1)
+        }.frame(width: Self.width, height: Self.height)
+            .foregroundStyle(.white)
+            .background(ink, in: Capsule())
+            .overlay(Capsule().stroke(.white.opacity(0.1)))
+            .environment(\.colorScheme, .dark)
+            // VoiceOver already heard the result as an announcement.
+            .accessibilityElement(children: .combine)
+    }
+    private var recordingBody: some View {
         HStack(spacing: 12) {
             if model.phase == .recording && model.audioFlowing {
                 LevelBars(levels: levels.isEmpty ? LevelBars.seed(Double(model.level)) : levels, color: model.typingHint == nil ? mint : amber)

@@ -172,6 +172,9 @@ final class AccessibilityTarget {
         return AXReadPass(deadline: .now.advanced(by: .milliseconds(150))).element(element, kAXFocusedWindowAttribute)
     }
 
+    /// The observer's callback holds an unretained pointer to this target, so the observer must never outlive it.
+    isolated deinit { stopObserving() }
+
     func stopObserving() {
         guard let observer else { return }
         CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)

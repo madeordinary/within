@@ -26,6 +26,9 @@ final class ShortcutManager {
     private var escapeMonitor: Any?
     private var escapeReference: EventHotKeyRef?
     private var onEscape: (() -> Void)?
+    /// Insert Last Dictation's shortcut, when the user turned it on.
+    var onInsertLast: (() -> Void)?
+    private var insertLastReference: EventHotKeyRef?
 
     init() {
         var events = [EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
@@ -39,6 +42,8 @@ final class ShortcutManager {
                 let owner = Unmanaged<ShortcutManager>.fromOpaque(context).takeUnretainedValue()
                 if key.id == 2 {
                     if GetEventKind(event) == UInt32(kEventHotKeyPressed) { owner.onEscape?() }
+                } else if key.id == 3 {
+                    if GetEventKind(event) == UInt32(kEventHotKeyPressed), owner.insertLastReference != nil { owner.onInsertLast?() }
                 } else if key.id == owner.registrationID, owner.reference != nil {
                     if GetEventKind(event) == UInt32(kEventHotKeyPressed) { owner.onDown?(GetEventTime(event)) }
                     else { owner.onUp?() }
@@ -225,8 +230,21 @@ final class ShortcutManager {
         if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }
         escapeMonitor = nil
     }
+    /// Control–Command and the key that types "v" in the current layout, registered exclusively: it fails when another
+    /// app already owns the key, and no app can share it afterwards, so one press never reaches two apps.
+    func registerInsertLast(keyCode: CGKeyCode) -> Bool {
+        unregisterInsertLast()
+        guard RegisterEventHotKey(UInt32(keyCode), UInt32(controlKey | cmdKey), EventHotKeyID(signature: 0x57495448, id: 3),
+                                  GetApplicationEventTarget(), OptionBits(kEventHotKeyExclusive), &insertLastReference) == noErr else {
+            insertLastReference = nil; return false
+        }
+        return true
+    }
+    func unregisterInsertLast() {
+        if let insertLastReference { UnregisterEventHotKey(insertLastReference); self.insertLastReference = nil }
+    }
     func shutdown() {
-        stopEscapeMonitor()
+        stopEscapeMonitor(); unregisterInsertLast()
         unregisterDictation()
         if let handler { RemoveEventHandler(handler); self.handler = nil }
     }
