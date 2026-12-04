@@ -89,7 +89,7 @@ struct DictionaryPage: View {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Use my dictionary").font(.system(size: 13, weight: .medium))
-                    Text("Applies to dictation and practice. Turn it off to get words exactly as transcribed.")
+                    Text("Applies to dictation and practice. Turn it off to stop your spellings; Clean up my words is a separate switch.")
                         .font(.system(size: 11)).foregroundStyle(Palette.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 12)

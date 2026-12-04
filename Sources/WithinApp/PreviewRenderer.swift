@@ -32,7 +32,7 @@ func renderPreviews(to directory: URL) throws {
     }
     for state in ["setup", "ready", "model-error", "missing-input", "permission", "recovery", "recovery-earlier", "earlier-words", "recording",
                   "recording-no-field", "recording-no-access", "recording-cant-type", "pill-inserted", "pill-review", "pill-no-speech", "pill-failed", "settings-general-insert-last", "practice", "practice-empty", "practice-empty-toggle", "history", "history-confirm", "history-empty", "history-off", "notes", "notes-not-saved", "note-recording", "notes-empty", "update-available",
-                  "recovery-dictionary", "inserted-dictionary", "practice-dictionary",
+                  "recovery-dictionary", "inserted-dictionary", "practice-dictionary", "recovery-cleanup", "inserted-cleanup", "practice-cleanup", "settings-general-cleanup",
                   "dictionary", "dictionary-empty", "dictionary-unreadable", "dictionary-recording", "dictation-dictionary-unreadable",
                   "home-meeting-recording", "home-meeting-paused", "home-meeting-refused", "home-meeting-finishing", "notes-meeting",
                   "settings-privacy-saved-meetings", "settings-privacy-saved-meetings-days30", "settings-privacy-meetings-unlistable",
@@ -57,7 +57,7 @@ func renderPreviews(to directory: URL) throws {
         for dark in [false, true] {
             let name = "within-\(state)\(dark ? "-dark" : "")"
             switch state {
-            case "recovery", "recovery-earlier", "earlier-words": try render(name, view: shell(model, .recovery), size: shellSize, dark: dark)
+            case "recovery", "recovery-earlier", "earlier-words", "recovery-cleanup": try render(name, view: shell(model, .recovery), size: shellSize, dark: dark)
             case "recovery-dictionary":
                 try render(name, view: shell(model, .recovery), size: shellSize, dark: dark)
                 model.switchPendingWords()
@@ -69,10 +69,10 @@ func renderPreviews(to directory: URL) throws {
                 try render(state == "dictionary" ? "within-settings-dictionary\(dark ? "-dark" : "")" : name, view: SettingsWindowView(model: model), size: settingsTall, dark: dark)
             case "recording", "recording-no-field", "recording-no-access", "recording-cant-type", "pill-inserted", "pill-review", "pill-no-speech", "pill-failed":
                 try render(name, view: PillView(model: model), size: NSSize(width: PillView.width, height: PillView.height), dark: dark)
-            case "settings-general-insert-last":
+            case "settings-general-insert-last", "settings-general-cleanup":
                 model.settingsSection = "General"
                 try render(name, view: SettingsWindowView(model: model), size: settingsSize, dark: dark)
-            case "practice", "practice-empty", "practice-empty-toggle", "practice-dictionary": try render(name, view: shell(model, .home, practice: true), size: NSSize(width: 900, height: 900), dark: dark)
+            case "practice", "practice-empty", "practice-empty-toggle", "practice-dictionary", "practice-cleanup": try render(name, view: shell(model, .home, practice: true), size: NSSize(width: 900, height: 900), dark: dark)
             case "notes", "notes-not-saved", "note-recording", "notes-empty", "notes-meeting": try render(name, view: shell(model, .notes), size: shellSize, dark: dark)
             case "settings-privacy-saved-meetings", "settings-privacy-saved-meetings-days30", "settings-privacy-meetings-unlistable", "settings-privacy-saved-meetings-backups",
                  "settings-privacy-saved-meetings-backups-off", "settings-privacy-saved-meetings-backup-failed":

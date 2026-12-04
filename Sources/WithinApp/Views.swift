@@ -316,7 +316,7 @@ struct LastDictationChangeRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let change = model.lastDictationChange {
-                Text("Your dictionary made \(AppModel.count(change.changes.count, "change")) in a dictation at \(change.time.formatted(date: .omitted, time: .shortened)).")
+                Text("\(AppModel.changeSummary(change.changes)) in a dictation at \(change.time.formatted(date: .omitted, time: .shortened)).")
                     .font(.system(size: 12, weight: .medium))
                 Group {
                     DictionaryPairsText(changes: change.changes)
@@ -335,7 +335,7 @@ struct LastDictationChangeRow: View {
                     if model.lastDictationChange == nil { removed() }
                 }.quietAction().focused(focus, equals: .copy).accessibilityFocused(voiceOverFocus, equals: .copy)
                 Button("Hide") { model.dismissLastDictationChange(); removed() }.quietAction()
-                    .accessibilityLabel("Hide dictionary changes").focused(focus, equals: .hide).accessibilityFocused(voiceOverFocus, equals: .hide)
+                    .accessibilityLabel("Hide changes").focused(focus, equals: .hide).accessibilityFocused(voiceOverFocus, equals: .hide)
             }
             Text("Copy uses your clipboard. Other apps, clipboard managers, and Universal Clipboard may read or sync these words.")
                 .font(.system(size: 11)).foregroundStyle(Palette.secondary)
@@ -350,7 +350,13 @@ struct DictionaryPairsText: View {
     let changes: [DictionaryChange]
     private func pairs(_ joiner: String) -> String {
         var seen = Set<[String]>()
-        let pairs = changes.filter { seen.insert([$0.transcribed, $0.written]).inserted }.map { $0.transcribed + joiner + $0.written }
+        // A word Clean up my words removed reads "“uh” removed ×3"; a dictionary change reads "gira → Jira".
+        let counts = Dictionary(changes.map { ([$0.transcribed, $0.written], 1) }, uniquingKeysWith: +)
+        let pairs = changes.filter { seen.insert([$0.transcribed, $0.written]).inserted }.map { change -> String in
+            let times = counts[[change.transcribed, change.written], default: 1]
+            let pair = change.isCleanup ? "“\(change.transcribed)” removed" : change.transcribed + joiner + change.written
+            return times > 1 ? (joiner == " → " ? "\(pair) ×\(times)" : "\(pair) \(times) times") : pair
+        }
         let shown = pairs.prefix(3).joined(separator: ", ")
         return prefix + (pairs.count > 3 ? "\(shown), and \(pairs.count - 3) more." : shown + ".")
     }
@@ -646,7 +652,7 @@ struct PracticeView: View {
             }.frame(minHeight: 140).background(embedded ? Palette.canvas : Palette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             if let change = model.practiceChange {
                 VStack(alignment: .leading, spacing: 8) {
-                    DictionaryPairsText(prefix: "Your dictionary changed: ", changes: change.changes)
+                    DictionaryPairsText(prefix: "\(AppModel.changeSummary(change.changes)): ", changes: change.changes)
                         .font(.system(size: 11)).foregroundStyle(Palette.secondary).fixedSize(horizontal: false, vertical: true)
                     if change.restorable {
                         Button("Use original transcription") { model.useOriginalPracticeText(); editorFocused = true }.quietAction()
@@ -732,19 +738,21 @@ struct RecoveryView: View {
                 .frame(maxWidth: .infinity, alignment: .leading).padding(18)
         }.frame(minHeight: 120, maxHeight: 260).background(Palette.canvas.opacity(0.75), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .accessibilityLabel("Pending dictation")
-            .accessibilityValue(model.session.alternateTranscript == nil ? "" : model.session.showingOriginal ? "Original transcription" : "Your spellings")
+            .accessibilityValue(model.session.alternateTranscript == nil ? "" : model.session.showingOriginal ? "Original transcription"
+                : AppModel.editedName(model.session.dictionaryChanges).prefix(1).uppercased() + AppModel.editedName(model.session.dictionaryChanges).dropFirst())
         if !model.session.dictionaryChanges.isEmpty {
             HStack(spacing: 10) {
-                Image(systemName: "character.book.closed").foregroundStyle(Palette.secondary).accessibilityHidden(true)
+                Image(systemName: model.session.dictionaryChanges.allSatisfy(\.isCleanup) ? "eraser" : "character.book.closed")
+                    .foregroundStyle(Palette.secondary).accessibilityHidden(true)
                 Group {
                     if model.session.showingOriginal { Text("Showing the original transcription.") }
                     else {
-                        DictionaryPairsText(prefix: "Your dictionary made \(AppModel.count(model.session.dictionaryChanges.count, "change")): ",
+                        DictionaryPairsText(prefix: "\(AppModel.changeSummary(model.session.dictionaryChanges)): ",
                             changes: model.session.dictionaryChanges)
                     }
                 }.font(.system(size: 12)).foregroundStyle(Palette.secondary).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 8)
-                Button(model.session.showingOriginal ? "Use your spellings" : "Use original transcription", action: model.switchPendingWords)
+                Button(model.session.showingOriginal ? "Use \(AppModel.editedName(model.session.dictionaryChanges))" : "Use original transcription", action: model.switchPendingWords)
                     .quietAction().disabled(model.workerBusy || model.returning || model.insertingLast)
             }
         }
@@ -789,8 +797,8 @@ struct RecoveryView: View {
                         Text(place).font(.system(size: 11)).foregroundStyle(Palette.secondary)
                         Spacer()
                         if held.alternate != nil {
-                            Button(held.showingOriginal ? "Use your spellings" : "Use original transcription") { model.switchHeldWords(held.id) }
-                                .quietAction().accessibilityLabel(held.showingOriginal ? "Use your spellings in \(name)" : "Use original transcription in \(name)")
+                            Button(held.showingOriginal ? "Use \(AppModel.editedName(held.changes))" : "Use original transcription") { model.switchHeldWords(held.id) }
+                                .quietAction().accessibilityLabel(held.showingOriginal ? "Use \(AppModel.editedName(held.changes)) in \(name)" : "Use original transcription in \(name)")
                         }
                         // Each item stands alone: a note recording or another dictation doesn't hold these up.
                         Button("Copy") { model.copyHeld(held.id) }.quietAction().accessibilityLabel("Copy \(name)")

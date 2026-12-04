@@ -28,6 +28,8 @@ final class AppModel: ObservableObject {
     @Published var settingsSection = "General"
     @Published private(set) var setupComplete: Bool
     @Published var soundsEnabled: Bool { didSet { guard !previewMode else { return }; UserDefaults.standard.set(soundsEnabled, forKey: "soundsEnabled") } }
+    /// Clean up my words: off unless chosen. Deletes fillers, stutters and words taken back, on this Mac, by fixed rules.
+    @Published var cleanupEnabled: Bool { didSet { guard !previewMode else { return }; UserDefaults.standard.set(cleanupEnabled, forKey: "cleanupEnabled") } }
     /// Opt-in: silence this Mac's output while dictating; never during a call. Off by default.
     @Published var muteOutputWhileDictating: Bool { didSet { guard !previewMode else { return }; UserDefaults.standard.set(muteOutputWhileDictating, forKey: "muteOutputWhileDictating") } }
     private var lastErrorCode = "none"
@@ -356,6 +358,7 @@ final class AppModel: ObservableObject {
         previewMode = preview
         store = ModelStore(manifest: manifest, base: base)
         soundsEnabled = UserDefaults.standard.bool(forKey: "soundsEnabled")
+        cleanupEnabled = UserDefaults.standard.bool(forKey: "cleanupEnabled")
         muteOutputWhileDictating = UserDefaults.standard.bool(forKey: "muteOutputWhileDictating")
         compatibilityPaste = UserDefaults.standard.bool(forKey: "compatibilityPaste")
         insertLastShortcutEnabled = UserDefaults.standard.bool(forKey: "insertLastShortcut")
@@ -708,7 +711,7 @@ final class AppModel: ObservableObject {
         resumeEscapeShortcut()
         startupDiagnostics.mark(.feedbackPresented)
         // Dictionary edits during this recording apply to the next one.
-        let matcher = dictionaryMatcher
+        let matcher = dictionaryMatcher, cleanupOn = cleanupEnabled
         worker = Task { [weak self] in
             guard let self else { return }
             var outcome = RecordingDeliveryOutcome.failed
@@ -754,8 +757,9 @@ final class AppModel: ObservableObject {
                 }
                 if ring.status == 2 { forcedRecovery = "Recording stopped because speech processing fell behind. These are the words captured before the stop." }
                 if phase == .recording { _ = session.stopped(id) }
-                let result = matcher.apply(to: text)
-                if text.isEmpty {
+                let result = DictionaryResult.finished(text, cleanup: cleanupOn, matcher: matcher)
+                // Only fillers ("Um.") leaves nothing to insert, the same as silence.
+                if result.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     outcome = .noSpeech
                     session.finish(id)
                     message = forcedRecovery == nil ? "No speech detected. Try again when you’re ready." : "Recording stopped before any words were captured. Check the microphone and try again."
@@ -768,7 +772,7 @@ final class AppModel: ObservableObject {
                     appendPractice(result)
                     deliveryDiagnostics.mark(.delivered)
                     session.finish(id); message = "Your words arrived. Try the shortcut in another app."; releaseTarget()
-                    announce(result.changed ? "Practice dictation finished. Your dictionary made \(Self.count(result.changes.count, "change"))." : "Practice dictation finished")
+                    announce(result.changed ? "Practice dictation finished. \(Self.changeSummary(result.changes))." : "Practice dictation finished")
                 } else { outcome = await deliver(result, id: id) }
             } catch {
                 if session.isCurrent(id) { deliveryDiagnostics.begin(cause: .pipelineError) }
@@ -785,8 +789,17 @@ final class AppModel: ObservableObject {
                 // Model integrity is independent of whether the user canceled this session.
                 if error is IntegrityError { invalidateModelVerification() }
                 if session.isCurrent(id), case SpeechFailure.partial(let text) = error {
-                    forcedRecovery = "Transcription stopped early. These are the words recovered before the error; part of your dictation may be missing."
-                    outcome = await deliver(matcher.apply(to: text), id: id)
+                    // The recording stopped early, so cleanup can't treat its last words as a finished sentence.
+                    let recovered = DictionaryResult.finished(text, cleanup: cleanupOn, matcher: matcher, complete: false)
+                    if recovered.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        // Only fillers survived the error: nothing to review, and the session still ends.
+                        session.finish(id); releaseTarget(); outcome = .noSpeech
+                        message = "Recording stopped before any words were captured. Check the microphone and try again."
+                        announce(message); if !practice { flashOutcome(.failed) }
+                    } else {
+                        forcedRecovery = "Transcription stopped early. These are the words recovered before the error; part of your dictation may be missing."
+                        outcome = await deliver(recovered, id: id)
+                    }
                 } else if session.isCurrent(id) {
                     session.finish(id); releaseTarget()
                     lastErrorCode = error is IntegrityError ? "model_integrity" : "capture_or_inference"
@@ -955,8 +968,8 @@ final class AppModel: ObservableObject {
             let app = target?.capturedAppName
             remember(proven, in: target)
             session.finish(id); releaseTarget()
-            message = Self.insertedMessage(changes: result.changes.count)
-            announce(result.changed ? "Dictation inserted. Your dictionary made \(Self.count(result.changes.count, "change"))." : "Dictation inserted")
+            message = Self.insertedMessage(changes: result.changes)
+            announce(result.changed ? "Dictation inserted. \(Self.changeSummary(result.changes))." : "Dictation inserted")
             recordHistory(text, practice: isPracticeSession, app: app, outcome: .inserted, dictation: id)
             if result.changed { keepLastDictationChange(original: result.original, changes: result.changes, sessionID: id) }
             if !isPracticeSession { setRecentDictation(text, sessionID: id); flashOutcome(.inserted) }
@@ -1048,7 +1061,7 @@ final class AppModel: ObservableObject {
     /// Shows the other version of the pending words; Return and Copy use whichever is showing.
     func switchPendingWords() {
         guard phase == .recovery, !workerBusy, !returning, !insertingLast, session.switchPendingWords() else { return }
-        announce(session.showingOriginal ? "Showing original transcription" : "Showing your spellings")
+        announce(session.showingOriginal ? "Showing original transcription" : "Showing \(Self.editedName(session.dictionaryChanges))")
     }
     func discard() {
         guard !workerBusy else { return }
@@ -1129,7 +1142,7 @@ final class AppModel: ObservableObject {
     func switchHeldWords(_ id: HeldWords.ID) {
         guard let index = heldWords.firstIndex(where: { $0.id == id }), let other = heldWords[index].alternate else { return }
         heldWords[index].alternate = heldWords[index].text; heldWords[index].text = other; heldWords[index].showingOriginal.toggle()
-        announce(heldWords[index].showingOriginal ? "Showing original transcription" : "Showing your spellings")
+        announce(heldWords[index].showingOriginal ? "Showing original transcription" : "Showing \(Self.editedName(heldWords[index].changes))")
     }
     func discardHeld(_ id: HeldWords.ID) {
         guard heldWords.contains(where: { $0.id == id }) else { return }
@@ -1507,8 +1520,25 @@ final class AppModel: ObservableObject {
         setLastDictationChange(change)
     }
     static func count(_ number: Int, _ noun: String) -> String { "\(number) \(noun)\(number == 1 ? "" : "s")" }
-    static func insertedMessage(changes: Int) -> String {
-        changes == 0 ? "Inserted. Microphone off." : "Inserted with \(count(changes, "dictionary change")). Microphone off."
+    static func insertedMessage(changes: [DictionaryChange]) -> String {
+        let spelled = changes.filter { !$0.isCleanup }.count, cleaned = changes.contains(where: \.isCleanup)
+        return switch (spelled, cleaned) {
+        case (0, false): "Inserted. Microphone off."
+        case (0, true): "Inserted and cleaned up. Microphone off."
+        case (_, false): "Inserted with \(count(spelled, "dictionary change")). Microphone off."
+        default: "Inserted with \(count(spelled, "dictionary change")) and cleaned up. Microphone off."
+        }
+    }
+    /// Who changed the words: your dictionary, Clean up my words, or both.
+    static func changeSummary(_ changes: [DictionaryChange]) -> String {
+        let spelled = changes.contains { !$0.isCleanup }, cleaned = changes.contains(where: \.isCleanup)
+        let who = spelled && cleaned ? "Your dictionary and cleanup" : cleaned ? "Cleanup" : "Your dictionary"
+        return "\(who) made \(count(changes.count, "change"))"
+    }
+    /// The changed version's name beside "original transcription".
+    static func editedName(_ changes: [DictionaryChange]) -> String {
+        let spelled = changes.contains { !$0.isCleanup }, cleaned = changes.contains(where: \.isCleanup)
+        return spelled && cleaned ? "your edited words" : cleaned ? "cleaned-up words" : "your spellings"
     }
 
     // MARK: Practice
@@ -1597,7 +1627,7 @@ final class AppModel: ObservableObject {
     /// The Dictation space's line while the dictionary can't do what the user set up. Counts only, never words.
     var dictionaryAttentionLine: String? {
         guard showsPersonalDictionary else { return nil }
-        guard canEditDictionary else { return "Your dictionary couldn’t be read, so words are written as transcribed." }
+        guard canEditDictionary else { return "Your dictionary couldn’t be read, so your spellings aren’t applied." }
         switch dictionaryIssues.count {
         case 0: return nil
         case 1: return "1 dictionary word needs attention and isn’t being used."
@@ -2854,6 +2884,7 @@ final class AppModel: ObservableObject {
         guard previewMode else { return }
         modelBusy = false; workerBusy = false
         mode = .toggle; dictationShortcut = .controlShiftSpace; microphoneUID = "preview-input"
+        cleanupEnabled = state.contains("cleanup")
         clearPillOutcome(); clearRecentDictation(); insertingLast = false; insertLastShortcutMessage = ""
         insertLastShortcutEnabled = state == "settings-general-insert-last"; insertLastShortcutActive = insertLastShortcutEnabled
         historyRetention = nil; history = []; historyNeedsReconfirmation = false; historyUnsaved = false; recoveryAppName = nil
@@ -2969,9 +3000,18 @@ final class AppModel: ObservableObject {
         if state == "meeting-reminder-not-ready" { microphoneAllowed = false }
         if state == "practice" || state == "practice-dictionary" { practiceText = "A little more room for an ordinary idea."; isPracticeSession = true }
         if state == "practice-dictionary" { appendPractice(dictionaryMatcher.apply(to: "I moved the ticket to gira and asked shivon to review it.")) }
+        if state == "inserted-cleanup" {
+            let result = DictionaryResult.finished(Self.previewCleanupWords, cleanup: true, matcher: dictionaryMatcher)
+            message = Self.insertedMessage(changes: result.changes)
+            setLastDictationChange(LastDictationChange(sessionID: UUID(), original: result.original, changes: result.changes, time: Date(timeIntervalSince1970: 1_800_000_000)))
+        }
+        if state == "practice-cleanup" {
+            practiceText = ""; isPracticeSession = true
+            appendPractice(DictionaryResult.finished(Self.previewCleanupWords, cleanup: true, matcher: dictionaryMatcher))
+        }
         if state == "inserted-dictionary" {
             let result = dictionaryMatcher.apply(to: "Ask shivon to move the gira ticket, run cube cuddle apply, and loop in chevonne.")
-            message = Self.insertedMessage(changes: result.changes.count)
+            message = Self.insertedMessage(changes: result.changes)
             setLastDictationChange(LastDictationChange(sessionID: UUID(), original: result.original, changes: result.changes, time: Date(timeIntervalSince1970: 1_800_000_000)))
         }
         if state == "practice-unloading" { isPracticeSession = true; workerBusy = true }
@@ -2990,12 +3030,13 @@ final class AppModel: ObservableObject {
                                    showingOriginal: false, changes: [], sessionID: UUID(), appName: "Slack", caution: nil, practice: false,
                                    date: Date(timeIntervalSince1970: 1_796_303_400))]
         }
-        if state == "recovery" || state == "practice-recovery" || state == "recovery-dictionary" || state == "recovery-earlier" {
+        if state == "recovery" || state == "practice-recovery" || state == "recovery-dictionary" || state == "recovery-earlier" || state == "recovery-cleanup" {
             isPracticeSession = state == "practice-recovery"
             let words = state == "recovery-dictionary" ? "I moved the ticket to gira and asked shivon to review it."
+                : state == "recovery-cleanup" ? Self.previewCleanupWords
                 : "The best ideas often start as a few ordinary words. Let’s make a little room for them."
             // The same step as a dictation result: with no dictionary in use, the words are unchanged.
-            let id = session.begin()!; _ = session.recover(dictionaryMatcher.apply(to: words), id: id)
+            let id = session.begin()!; _ = session.recover(DictionaryResult.finished(words, cleanup: cleanupEnabled, matcher: dictionaryMatcher), id: id)
             recoveryReason = .focusChanged; recoveryDetail = RecoveryReason.focusChanged.explanation
             if state == "recovery-earlier" { recoveryAppName = "Notes" }
         } else if state == "recording" || state == "dictionary-recording" || state.hasPrefix("recording-") {
@@ -3018,6 +3059,7 @@ final class AppModel: ObservableObject {
         }
         notify()
     }
+    static let previewCleanupWords = "Um, so I think we should, uh, ship on Friday, actually Monday. And I I can write the notes."
     /// The Meetings space with synthetic meetings only; nothing is read, written or started.
     private func configureMeetingsPreview(_ state: String) {
         showsMeetingsSpace = true

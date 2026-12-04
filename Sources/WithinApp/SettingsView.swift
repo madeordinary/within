@@ -306,6 +306,10 @@ struct SettingsView: View {
                         Toggle("Play start and stop sounds", isOn: $model.soundsEnabled).labelsHidden().toggleStyle(.switch)
                     }
                     Divider()
+                    row("Clean up my words", detail: "Removes um and uh, stuttered words, and words you clearly take back, like “2, actually 3” or a sentence followed by “scratch that.” It only deletes, never rewrites, and runs on this Mac by fixed rules; when a correction isn’t clear, your words stay as said. The original stays available: Copy original transcription after inserting, for 5 minutes, or Use original transcription on the review page and in Practice.") {
+                        Toggle("Clean up my words", isOn: $model.cleanupEnabled).labelsHidden().toggleStyle(.switch)
+                    }
+                    Divider()
                     row("Insert last dictation with ⌃⌘V", detail: "Puts your newest dictation, or words waiting for review, into the field you’re in, typed like a dictation and never through the clipboard. Within keeps the newest dictation in memory for 5 minutes. Also in the menu bar.") {
                         Toggle("Insert last dictation with Control–Command–V", isOn: Binding(get: { model.insertLastShortcutEnabled }, set: model.setInsertLastShortcut))
                             .labelsHidden().toggleStyle(.switch)
