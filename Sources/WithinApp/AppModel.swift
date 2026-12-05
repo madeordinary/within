@@ -55,8 +55,6 @@ final class AppModel: ObservableObject {
     private var layoutObserver: NSObjectProtocol?
     @Published private(set) var dictationShortcut: DictationShortcut
     @Published private(set) var editingShortcut = false
-    /// Which window's recorder sheet holds the edit, so the other window can wait and the right sheet is raised.
-    @Published private(set) var shortcutEditInSettingsWindow = false
     @Published private(set) var shortcutMessage = ""
     @Published var microphoneUID: String { didSet {
         guard !previewMode else { return }
@@ -483,9 +481,9 @@ final class AppModel: ObservableObject {
         shortcutRegistrationPending = false
         registerInsertLastShortcut()
     }
-    func beginShortcutEditing(inSettingsWindow: Bool = false) -> Bool {
+    func beginShortcutEditing() -> Bool {
         guard phase == .ready, !workerBusy, !editingShortcut, !insertingLast else { return false }
-        editingShortcut = true; shortcutEditInSettingsWindow = inSettingsWindow; shortcutMessage = ""
+        editingShortcut = true; shortcutMessage = ""
         // Both hot keys step aside so the recorder sees every press; ending the edit registers them again.
         if !previewMode { shortcut.unregisterDictation(); shortcut.unregisterInsertLast(); insertLastShortcutActive = false }
         gesture = ShortcutGesture(); shortcutActivationID = nil
@@ -493,7 +491,7 @@ final class AppModel: ObservableObject {
     }
     func endShortcutEditing() {
         guard editingShortcut else { return }
-        editingShortcut = false; shortcutEditInSettingsWindow = false; registerShortcut(); notify()
+        editingShortcut = false; registerShortcut(); notify()
     }
     @discardableResult func chooseShortcut(_ candidate: DictationShortcut) -> Bool {
         guard phase == .ready, !workerBusy else {

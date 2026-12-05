@@ -15,7 +15,7 @@ enum Palette {
             rgb(appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light)
         }
     }
-    /// The page under the content: the main window's panel and the Settings window.
+    /// The page under the content: the main window's panel.
     static let canvasColor = adaptive(0xFAF8F3, 0x15161A)
     /// Cards and wells on the canvas, always with a `line` border.
     static let surfaceColor = adaptive(0xFFFFFF, 0x1F2026)

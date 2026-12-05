@@ -74,7 +74,6 @@ struct ActivationControls: View {
 /// Shared by setup and Settings so each entry point uses the same editing boundary.
 struct ShortcutControl: View {
     @ObservedObject var model: AppModel
-    @Environment(\.inSettingsWindow) private var inSettingsWindow
     @State private var recordingShortcut = false
     var body: some View {
         Group {
@@ -83,7 +82,7 @@ struct ShortcutControl: View {
                 Text("Shortcut").font(.system(size: 13, weight: .medium))
                 Spacer(minLength: 8)
                 Keycaps(shortcut: model.dictationShortcut)
-                Button("Change…") { recordingShortcut = model.beginShortcutEditing(inSettingsWindow: inSettingsWindow) }.quietAction()
+                Button("Change…") { recordingShortcut = model.beginShortcutEditing() }.quietAction()
                     .accessibilityLabel("Change dictation shortcut")
             }
         }.disabled(model.workerBusy || model.phase != .ready || model.editingShortcut)
@@ -262,7 +261,7 @@ struct SettingsView: View {
         if showingMeetings, let history = shown.firstIndex(where: { $0.0 == "History" }) { shown.insert(("Meetings", "person.2.wave.2"), at: history + 1) }
         return shown
     }
-    /// The panes the Settings window's toolbar lists for this model.
+    /// The sections the Settings page's tabs list for this model.
     static func sections(for model: AppModel) -> [(String, String)] {
         sections(showingDictionary: model.showsPersonalDictionary, showingMeetings: model.showsMeetingsSpace)
     }
@@ -294,7 +293,7 @@ struct SettingsView: View {
                             .foregroundStyle(Palette.warning).fixedSize(horizontal: false, vertical: true)
                     }
                 }.withinSurface(padding: 16)
-                Text("Closing Within’s windows keeps it available in the Dock and menu bar. Quit Within exits the app completely.")
+                Text("Closing Within’s window keeps it available in the Dock and menu bar. Quit Within exits the app completely.")
                     .font(.system(size: 12)).foregroundStyle(Palette.secondary)
             case "Audio":
                 heading("Your microphone", detail: "Choose an input. Within never silently switches it during dictation.")
@@ -371,7 +370,7 @@ struct SettingsView: View {
                 Divider()
                 Text("Within: MIT · FluidAudio: Apache 2.0\nParakeet TDT v3: CC BY 4.0\nCore ML conversion by Fluid Inference")
                     .font(.system(size: 12)).foregroundStyle(Palette.secondary)
-                // One row, so About fits the Settings window without scrolling to Review diagnostics.
+                // One row, so About fits the Settings page without scrolling to Review diagnostics.
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 18) { aboutLinks; Spacer(minLength: 8); linksNote }
                     VStack(alignment: .leading, spacing: 12) { aboutLinks; linksNote }
@@ -526,7 +525,7 @@ struct HelpView: View {
                     Button("Open dictionary", action: model.openDictionarySettings)
                 }
                 help("Check the selected microphone", icon: "mic", text: "If an input disappears, reconnect it or choose another in Settings → Audio. Within does not switch devices or restart capture silently.")
-                help("One window, fewer interruptions", icon: "macwindow", text: "Home, History, Notes and Help share this window’s sidebar. Home shows words waiting for review, your latest dictation and today’s last few; History keeps the rest, if you turn it on. Settings opens in its own window from the sidebar, the Within menu or Command-comma. Closing the window leaves Within in the Dock and menu bar; Quit Within exits completely and asks before discarding active or pending dictation.")
+                help("One window, fewer interruptions", icon: "macwindow", text: "Home, History, Notes, Settings and Help share this window’s sidebar. Home shows words waiting for review, your latest dictation and today’s last few; History keeps the rest, if you turn it on. Settings is a page here too, from the sidebar, the Within menu or Command-comma, with its sections as tabs along the top. Closing the window leaves Within in the Dock and menu bar; Quit Within exits completely and asks before discarding active or pending dictation.")
                 help("Made to stay local", icon: "lock.shield", text: "The speech model is a separate, explicit download. Dictation itself runs on your Mac. No recordings are saved. Dictation history is kept only if you turn it on, only on this Mac, for as long as you choose. You choose when to check for and install app updates.")
             }.padding(.horizontal, 32).padding(.vertical, 30).frame(maxWidth: .infinity, alignment: .leading)
         }.frame(minWidth: 460, minHeight: 420).foregroundStyle(Palette.text).tint(Palette.accent)

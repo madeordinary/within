@@ -8,7 +8,6 @@ import Carbon
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation, NSMenuDelegate {
     private var model: AppModel!
     private var mainWindow: NSWindow?
-    private var settingsController: SettingsWindowController?
     private let navigation = AppNavigation()
     private var deferredRecovery = false
     private var pill: NSPanel?
@@ -46,7 +45,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             model.showSettings = { [weak self] in self?.showSettingsWindow() }
             model.showAudioSettings = { [weak self] in self?.showSettingsWindow(section: "Audio") }
             model.showGeneralSettings = { [weak self] in self?.showSettingsWindow(section: "General") }
-            model.showModelSettings = { [weak self] in self?.showSettingsWindow(section: "Model") }
+            model.showModelSettings = { [weak self] in
+                guard let self else { return }
+                // Setup already has a Local speech step; stay in setup rather than leave it for Settings.
+                if navigation.page == .setup { navigation.setupStep = 2; present(mainWindow) } else { showSettingsWindow(section: "Model") }
+            }
             model.showHistorySettings = { [weak self] in self?.showSettingsWindow(section: "History") }
             model.showDictionarySettings = { [weak self] in self?.showSettingsWindow(section: "Dictionary") }
             model.showAboutSettings = { [weak self] in self?.showSettingsWindow(section: "About") }
@@ -291,11 +294,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// The app that was in front before the menu opened stays in front, so the words go to its focused field.
     @objc private func insertLastDictation() { model.insertLast() }
     /// Opens the Dictation row, where the clipboard is disclosed before Copy; it never copies by itself.
-    @objc private func showOriginal() { showMainWindow(); model.lastChangeFocusRequested = true }
+    @objc private func showOriginal() { if showMainWindow() { model.lastChangeFocusRequested = true } }
     @objc private func openWithin() { showMainWindow() }
     @objc private func openSettings() { showSettingsWindow() }
     @objc private func openAbout() { showSettingsWindow(section: "About") }
-    @objc private func checkForUpdates() { showSettingsWindow(section: "About"); model.checkForUpdates() }
+    /// Checks only when About can show the answer; a sheet or kept practice leaves the menu choice unanswered otherwise.
+    @objc private func checkForUpdates() { if showSettingsWindow(section: "About") { model.checkForUpdates() } }
     @objc private func openHelp() { showHelpWindow() }
     @objc private func openSetup() { showSetupWindow() }
     @objc private func openPractice() { showPracticeWindow() }
@@ -368,8 +372,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// The app menu enables its items itself; its Quit says what is happening while the meeting saves.
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if let selector = menuItem.action, let action = Self.meetingActions[selector], let model {
-            // All Meetings changes the main window's page, so it waits while Settings is in front.
-            if action == .allMeetings && settingsInFront { return false }
             let state = Self.meetingMenuState(action, model: model, page: navigation.page)
             menuItem.title = state.title; menuItem.toolTip = state.reason
             return state.enabled
@@ -391,7 +393,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         model.refreshPermissions()
         // A minimized window isn't in the ordered list, but its sheet must still come forward.
         let ordered = NSApp.orderedWindows
-        let windows = ordered + [mainWindow, settingsController?.window].compactMap { $0 }.filter { !ordered.contains($0) }
+        let windows = ordered + [mainWindow].compactMap { $0 }.filter { !ordered.contains($0) }
         let destination = NSApp.modalWindow ?? Self.presentationWindow(requested: window, windows: windows)
         let parent = destination?.sheetParent ?? destination
         if parent?.isMiniaturized == true { parent?.deminiaturize(nil) }
@@ -409,9 +411,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         while let sheet = destination.attachedSheet { destination = sheet }
         return destination
     }
-    private func showMainWindow() {
-        navigate(to: .home)
-    }
+    @discardableResult
+    private func showMainWindow() -> Bool { navigate(to: .home) }
     private func ensureMainWindow() {
         if mainWindow == nil {
             let window = makeWindow("Within", size: NSSize(width: 900, height: 700), minimum: NSSize(width: 720, height: 560), autosave: "Within.Main.v4",
@@ -429,24 +430,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             mainWindow = window
         }
     }
-    /// Settings has its own window. Opening it never changes the main window's page, practice or note.
-    private func showSettingsWindow(section: String? = nil) {
-        guard model != nil else { return }
+    /// Settings is a page of the main window, reached through the same guards as any other page. True when it shows.
+    @discardableResult
+    private func showSettingsWindow(section: String? = nil) -> Bool {
+        guard model != nil else { return false }
         // Editing a shortcut pauses every dictation path; its sheet comes forward instead.
-        // The recorder sheet belongs to whichever window started the edit; raise that one.
-        guard !model.editingShortcut else { present(model.shortcutEditInSettingsWindow ? settingsController?.window : mainWindow); return }
-        if settingsController == nil { settingsController = SettingsWindowController(model: model, delegate: self) }
-        // An open sheet or alert keeps its pane, so a deep link can't discard an unfinished edit.
-        if !navigationBlocked { settingsController?.select(section) }
-        present(settingsController?.window)
+        guard !model.editingShortcut else { present(mainWindow); return false }
+        // A sheet, alert or practice the user keeps holds the page, so a deep link can't discard an unfinished edit.
+        guard navigate(to: .settings) else { return false }
+        model.selectSettingsSection(section)
+        return true
     }
     private func showHelpWindow() { navigate(to: .help) }
     private func showSetupWindow() { navigate(to: .setup) }
     private func showPracticeWindow() { navigate(to: .home, practice: true) }
 
-    /// A sheet on either window, or an alert, holds navigation, so pending words wait for it instead of hiding behind it.
+    /// A sheet on the window, or an alert, holds navigation, so pending words wait for it instead of hiding behind it.
     private var navigationBlocked: Bool {
-        NSApp.modalWindow != nil || mainWindow?.attachedSheet != nil || settingsController?.window.attachedSheet != nil
+        NSApp.modalWindow != nil || mainWindow?.attachedSheet != nil
     }
     static func practiceIsActive(navigation: AppNavigation, windowIsKey: Bool, appIsActive: Bool, hasDialog: Bool) -> Bool {
         navigation.showsPractice && windowIsKey && appIsActive && !hasDialog
@@ -466,14 +467,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     private func updateWindowChrome() {
         mainWindow?.title = Self.windowTitle(navigation.page)
-        // Command-N follows the Meetings page only while the main window, not Settings, is in front.
-        newMeetingItem?.keyEquivalent = navigation.page == .meetings && !settingsInFront ? "n" : ""
+        // Command-N follows the Meetings page.
+        newMeetingItem?.keyEquivalent = navigation.page == .meetings ? "n" : ""
     }
     /// A meeting's own title never reaches the window title, which Mission Control and screen sharing show.
     static func windowTitle(_ page: AppPage) -> String {
         switch page {
         case .home: return "Within"
         case .history: return "History · Within"
+        case .settings: return "Settings · Within"
         case .notes: return "Notes · Within"
         case .meetings: return "Meetings · Within"
         case .help: return "Help · Within"
@@ -483,11 +485,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     func windowDidBecomeKey(_ notification: Notification) { updateWindowChrome() }
     func windowDidResignKey(_ notification: Notification) { updateWindowChrome() }
-    /// Settings, or one of its sheets, is the key window.
-    private var settingsInFront: Bool {
-        guard let settings = settingsController?.window, let key = NSApp.keyWindow else { return false }
-        return key === settings || key.sheetParent === settings
-    }
     func windowDidEndSheet(_ notification: Notification) {
         DispatchQueue.main.async { [weak self] in self?.presentDeferredRecovery() }
     }
@@ -500,9 +497,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         // A Review request held up by a dialog still stands while earlier words remain.
         if model.phase == .recovery || !model.hasWordsToReview { deferredRecovery = false }
         if model.phase == .recovery {
-            // Lock/sleep hides pending words without dropping the session.
-            mainWindow?.orderOut(nil)
-            navigation.recoveryDismissed()
+            // Lock/sleep hides pending words without dropping the session. Only Home and the review page show them;
+            // any other page (Settings with a dialog open, Notes) stays as it was.
+            if navigation.page == .recovery || navigation.page == .home { mainWindow?.orderOut(nil) }
+            if navigation.page == .recovery { navigation.recoveryDismissed() }
         } else if navigation.page == .recovery, !model.hasWordsToReview {
             // Earlier words keep the review page open.
             navigation.recoveryDismissed()

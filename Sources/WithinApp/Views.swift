@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import WithinCore
 
-enum AppPage { case home, history, notes, meetings, help, setup, recovery }
+enum AppPage { case home, history, notes, meetings, settings, help, setup, recovery }
 
 /// Presentation state is transient; navigating never starts capture or clears words.
 @MainActor
@@ -74,6 +74,7 @@ struct AppWindowView: View {
             MainView(model: model, practiceExpanded: navigation.practiceExpanded, togglePractice: togglePractice, showMeeting: { navigate(.meetings) },
                      showHistory: { navigate(.history) })
         case .history: HistoryPage(model: model)
+        case .settings: SettingsPage(model: model)
         case .notes: NotesView(model: model)
         case .meetings: MeetingsView(model: model, meetings: model.meetings)
         case .help: HelpView(model: model)
@@ -101,8 +102,8 @@ struct SidebarView: View {
                      badge: Self.meetingsBadge(phase: model.meetings.phase, toReview: model.meetingsToReview.count)) { navigate(.meetings) }
             }
             Spacer(minLength: 24)
-            // Settings opens its own window, so this row never expands, moves or stays selected.
-            item("Settings", icon: "gearshape", selected: false, attention: model.dictionaryAttentionLine != nil) { openSettings(nil) }
+            // Settings is a page; its sections are tabs on the page, so this row never expands or moves the rows below.
+            item("Settings", icon: "gearshape", selected: page == .settings, attention: model.dictionaryAttentionLine != nil) { openSettings(nil) }
             item("Help", icon: "questionmark.circle", selected: page == .help) { navigate(.help) }
         }.padding(.horizontal, 10).padding(.bottom, 14).frame(width: 196)
     }
@@ -180,7 +181,6 @@ struct MainView: View {
         case .transcribing: return "Finishing your words"
         case .recovery: return "Your words are waiting"
         case .ready:
-            if model.editingShortcut { return "Finish choosing your shortcut" }
             if needsSetup { return "Make yourself at home" }
             if !model.selectedInputAvailable { return "Your microphone is unavailable" }
             if model.modelBusy || model.workerBusy { return "Preparing local speech" }
@@ -199,7 +199,6 @@ struct MainView: View {
             ? "Your words are still here. Review them, or use your shortcut to start another dictation."
             : "Your words are still here. Review them before starting again."
         case .ready:
-            if model.editingShortcut { return "Dictation is paused while the shortcut dialog is open." }
             if needsSetup { return "A few choices, then a little more room to think." }
             if !model.selectedInputAvailable { return "Reconnect your microphone, or choose an input below." }
             if model.modelBusy || model.workerBusy { return "Your microphone stays off while local speech gets ready." }
@@ -239,9 +238,6 @@ struct MainView: View {
                             Spacer()
                             Button("View") { model.showAboutSettings?() }.quietAction()
                         }.withinSurface(padding: 12)
-                    }
-                    if model.editingShortcut {
-                        Button("Return to shortcut setup") { model.showSettings?() }.primaryAction()
                     }
                     if model.modelInstalled && !model.modelBusy && !model.modelVerified {
                         ModelPanel(model: model).withinSurface()
