@@ -12,8 +12,8 @@ struct HistoryRetentionPicker: View {
                 Button { selection = option } label: {
                     Text(option.title).font(.system(size: 12, weight: selected ? .semibold : .regular))
                         .padding(.horizontal, 12).padding(.vertical, 7)
-                        .foregroundStyle(selected ? Palette.canvas : Palette.text)
-                        .background(selected ? AnyShapeStyle(Palette.text) : AnyShapeStyle(Palette.tint.opacity(0.7)), in: Capsule())
+                        .foregroundStyle(selected ? Palette.onAccent : Palette.text)
+                        .background(selected ? Palette.accent : Palette.tint, in: Capsule())
                         .contentShape(Capsule())
                 }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
             }
@@ -105,28 +105,38 @@ struct HistoryReconfirmCard: View {
     }
 }
 
+/// History's own page: search, filters by what happened and by app, and the choice while it's undecided.
+struct HistoryPage: View {
+    @ObservedObject var model: AppModel
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                HistorySection(model: model, openSettings: { model.showHistorySettings?() })
+                    .padding(.horizontal, 32).padding(.top, 30).padding(.bottom, 16)
+            }
+            PrivacyFooter(text: model.privacySummary)
+        }.frame(minWidth: 460, minHeight: 420).foregroundStyle(Palette.text).tint(Palette.accent)
+            .onAppear { model.pruneHistory() }
+    }
+}
+
 struct HistorySection: View {
     @ObservedObject var model: AppModel
     var openSettings: () -> Void = {}
     @State private var query = ""
+    @State private var outcome: HistoryOutcome?
+    @State private var app: String?
     private var keeping: Bool { model.historyRetention?.keepsHistory == true }
+    private static let outcomes: [(HistoryOutcome?, String)] = [(nil, "All"), (.inserted, "Inserted"), (.copied, "Copied"), (.review, "Kept for review")]
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text("History").font(Typography.display(22)).accessibilityAddTraits(.isHeader)
-                if keeping {
-                    Text(model.effectiveRetention == .forever ? "Kept until you delete it · on this Mac" : "Kept \(model.effectiveRetention.title) · on this Mac")
-                        .font(.system(size: 11)).foregroundStyle(Palette.secondary)
-                }
-                Spacer(minLength: 8)
-                if keeping && !model.history.isEmpty {
-                    HStack(spacing: 6) {
-                        Image(systemName: "magnifyingglass").foregroundStyle(Palette.secondary).accessibilityHidden(true)
-                        TextField("Search", text: $query).textFieldStyle(.plain).accessibilityLabel("Search history")
-                    }.font(.system(size: 12)).padding(.horizontal, 10).padding(.vertical, 6).frame(width: 180)
-                        .background(Palette.canvas.opacity(0.75), in: Capsule())
-                }
+            VStack(alignment: .leading, spacing: 8) {
+                Text("History").font(Typography.display(30)).accessibilityAddTraits(.isHeader)
+                Text(keeping ? (model.effectiveRetention == .forever ? "Kept until you delete it · on this Mac" : "Kept \(model.effectiveRetention.title) · on this Mac")
+                     : "Dictations you insert, copy or leave for review, only if you choose to keep them.")
+                    .font(.system(size: 13)).foregroundStyle(Palette.secondary)
             }
+            if keeping && !model.history.isEmpty { filters }
             if !model.historyMessage.isEmpty {
                 Text(model.historyMessage).font(.system(size: 11)).foregroundStyle(Palette.secondary)
             }
@@ -136,11 +146,12 @@ struct HistorySection: View {
             if model.historyRetention == nil {
                 HistoryOptInCard(model: model)
             } else if !keeping {
-                HStack {
-                    Text("History is off. Dictations aren’t saved.").font(.system(size: 12)).foregroundStyle(Palette.secondary)
-                    Spacer()
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("History is off. Dictations aren’t saved.").font(.system(size: 13, weight: .semibold))
+                    Text("Turn it on to find and copy earlier dictations here, and see which app each was for. It stays on this Mac, is left out of Time Machine backups and is never uploaded. Home still shows words waiting for review and your latest dictation, from memory.")
+                        .font(.system(size: 12)).foregroundStyle(Palette.secondary).fixedSize(horizontal: false, vertical: true)
                     Button("Turn on…", action: openSettings).quietAction()
-                }
+                }.withinSurface(padding: 16)
             } else if model.history.isEmpty {
                 Text(model.historyNeedsReconfirmation ? "Nothing here yet. Words you insert or copy will appear here." : "Nothing here yet. Words you insert, copy or leave for review will appear here.")
                     .font(.system(size: 12)).foregroundStyle(Palette.secondary).padding(.vertical, 6)
@@ -148,13 +159,58 @@ struct HistorySection: View {
                 entries
             }
         }
+        // A filtered app whose dictations were all deleted or pruned goes back to every app.
+        .onChange(of: model.history) { _, history in
+            if let app, !HistoryPolicy.apps(in: history).contains(app) { self.app = nil }
+        }
     }
 
+    private var filters: some View {
+        let apps = HistoryPolicy.apps(in: model.history)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundStyle(Palette.secondary).accessibilityHidden(true)
+                TextField("Search words and apps", text: $query).textFieldStyle(.plain).accessibilityLabel("Search history")
+            }.font(.system(size: 12)).padding(.horizontal, 12).padding(.vertical, 7).frame(maxWidth: 360)
+                .withinCapsuleWell()
+            // Chips first; at the narrowest window the app menu moves to its own line.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { chips; appMenu(apps) }
+                VStack(alignment: .leading, spacing: 8) { HStack(spacing: 8) { chips }; appMenu(apps) }
+            }.accessibilityElement(children: .contain).accessibilityLabel("Show")
+        }
+    }
+    @ViewBuilder private var chips: some View {
+        ForEach(Self.outcomes, id: \.1) { option, label in
+            let selected = option == outcome
+            Button { outcome = option } label: {
+                Text(label).font(.system(size: 12, weight: selected ? .semibold : .regular))
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .foregroundStyle(selected ? Palette.onAccent : Palette.text)
+                    .background(selected ? Palette.accent : Palette.tint, in: Capsule())
+                    .contentShape(Capsule())
+            }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : []).fixedSize()
+        }
+    }
+    @ViewBuilder private func appMenu(_ apps: [String]) -> some View {
+        if !apps.isEmpty {
+            Picker("App", selection: Binding(get: { activeApp }, set: { app = $0 })) {
+                Text("All apps").tag(String?.none)
+                ForEach(apps, id: \.self) { Text($0).tag(String?.some($0)) }
+            }.pickerStyle(.menu).labelsHidden().fixedSize().accessibilityLabel("Show dictations for")
+        }
+    }
+
+    /// The chosen app while it still has dictations; a deleted app's filter never hides everything for a frame.
+    private var activeApp: String? { app.flatMap { HistoryPolicy.apps(in: model.history).contains($0) ? $0 : nil } }
     @ViewBuilder private var entries: some View {
-        let matches = HistoryPolicy.matching(model.history, query: query)
+        let matches = HistoryPolicy.matching(model.history, query: query, outcome: outcome, app: activeApp)
+        let filtered = outcome != nil || activeApp != nil
         let days = Dictionary(grouping: matches) { Calendar.current.startOfDay(for: $0.date) }.sorted { $0.key > $1.key }
         if matches.isEmpty {
-            Text("No dictations match “\(query)”.").font(.system(size: 12)).foregroundStyle(Palette.secondary)
+            Text(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "No dictations match these filters."
+                 : filtered ? "No dictations match “\(query)” with these filters." : "No dictations match “\(query)”.")
+                .font(.system(size: 12)).foregroundStyle(Palette.secondary)
         }
         ForEach(days, id: \.key) { day, items in
             VStack(alignment: .leading, spacing: 6) {

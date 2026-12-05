@@ -57,59 +57,34 @@ struct ActivationControls: View {
         return Button { model.mode = mode } label: {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: selected ? "checkmark.circle.fill" : "circle").font(.system(size: 15))
-                    .foregroundStyle(selected ? Palette.accent : Palette.secondary.opacity(0.6)).accessibilityHidden(true)
+                    .foregroundStyle(selected ? Palette.accent : Palette.secondary).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title).font(.system(size: 13, weight: .semibold))
                     Text(detail).font(.system(size: 11)).foregroundStyle(Palette.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
             }.padding(12).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .background(selected ? Palette.tint.opacity(0.75) : Palette.canvas.opacity(0.7), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(selected ? Palette.accent.opacity(0.55) : .clear, lineWidth: 1.5))
+                .background(selected ? Palette.tint.opacity(0.75) : Palette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(selected ? Palette.accent.opacity(0.55) : Palette.line, lineWidth: selected ? 1.5 : 1))
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
-/// Shared by the Dictation page, setup and Settings so each entry point uses the same editing boundary.
+/// Shared by setup and Settings so each entry point uses the same editing boundary.
 struct ShortcutControl: View {
     @ObservedObject var model: AppModel
     @Environment(\.inSettingsWindow) private var inSettingsWindow
-    var hero = false
-    private var gestureHint: String {
-        model.mode == .hold ? "Hold to talk. Release to finish." : "Press once to start, again to finish."
-    }
     @State private var recordingShortcut = false
     var body: some View {
         Group {
-            if hero {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack {
-                        Text("Dictation shortcut").font(.headline)
-                        Spacer()
-                        Button("Change…") { recordingShortcut = model.beginShortcutEditing(inSettingsWindow: inSettingsWindow) }
-                            .buttonStyle(.link).foregroundStyle(Palette.accent).accessibilityLabel("Change dictation shortcut")
-                    }
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 16) {
-                            Keycaps(shortcut: model.dictationShortcut, large: true)
-                            Text(gestureHint).font(.callout).foregroundStyle(Palette.secondary)
-                        }.fixedSize()
-                        VStack(alignment: .leading, spacing: 10) {
-                            Keycaps(shortcut: model.dictationShortcut)
-                            Text(gestureHint).font(.callout).foregroundStyle(Palette.secondary)
-                        }
-                    }
-                }
-            } else {
-                HStack(spacing: 12) {
-                    // The mode cards above already describe how the shortcut behaves.
-                    Text("Shortcut").font(.system(size: 13, weight: .medium))
-                    Spacer(minLength: 8)
-                    Keycaps(shortcut: model.dictationShortcut)
-                    Button("Change…") { recordingShortcut = model.beginShortcutEditing(inSettingsWindow: inSettingsWindow) }.quietAction()
-                        .accessibilityLabel("Change dictation shortcut")
-                }
+            HStack(spacing: 12) {
+                // The mode cards above already describe how the shortcut behaves.
+                Text("Shortcut").font(.system(size: 13, weight: .medium))
+                Spacer(minLength: 8)
+                Keycaps(shortcut: model.dictationShortcut)
+                Button("Change…") { recordingShortcut = model.beginShortcutEditing(inSettingsWindow: inSettingsWindow) }.quietAction()
+                    .accessibilityLabel("Change dictation shortcut")
             }
         }.disabled(model.workerBusy || model.phase != .ready || model.editingShortcut)
         .sheet(isPresented: $recordingShortcut, onDismiss: model.endShortcutEditing) {
@@ -540,18 +515,18 @@ struct HelpView: View {
             VStack(alignment: .leading, spacing: 24) {
                 Text("A little help with Within.").font(Typography.display(30)).accessibilityAddTraits(.isHeader)
                 help("Start with your cursor", icon: "cursorarrow", text: "Choose an editable field in another app, then use \(model.shortcutLabel). \(model.mode == .hold ? "Hold while speaking and release to finish." : "Press once to start and again to finish.") Escape cancels without transcribing.")
-                help("Try it here first", icon: "waveform", text: "Expand Try dictation here on the Dictation page. Opening the practice area does not record; choose Start practice or use the shortcut while the area is open and Within is active. Your practice words stay until you clear them or quit.")
+                help("Try it here first", icon: "waveform", text: "Expand Try dictation here at the bottom of Home. Opening the practice area does not record; choose Start practice or use the shortcut while the area is open and Within is active. Your practice words stay until you clear them or quit.")
                 Button("Try dictation") { model.showPractice?() }.disabled(model.workerBusy)
                 help("When words need review", icon: "text.bubble", text: "If the destination changes or insertion is uncertain, Within keeps your words for review. Return rechecks the original field. Copy uses the clipboard only when you choose it. Closing recovery keeps pending words in memory; Discard removes them after confirmation.")
                 if model.showsMeetingsSpace {
                     help("Meeting notes", icon: "person.2.wave.2", text: MeetingSettingsPage.help)
                 }
                 if model.showsPersonalDictionary {
-                    help("Your words, your spelling", icon: "character.book.closed", text: "Add names and terms in Settings → Dictionary. After transcription, Within replaces whole words you listed, in any capitalization, with your spelling. It applies to dictation and practice. When your words need review, choose Use original transcription to see what Within first wrote. After an insertion, the Dictation space and the menu bar offer the original transcription for a few minutes; copy it and replace the text yourself if you need to.")
+                    help("Your words, your spelling", icon: "character.book.closed", text: "Add names and terms in Settings → Dictionary. After transcription, Within replaces whole words you listed, in any capitalization, with your spelling. It applies to dictation and practice. When your words need review, choose Use original transcription to see what Within first wrote. After an insertion, Home and the menu bar offer the original transcription for a few minutes; copy it and replace the text yourself if you need to.")
                     Button("Open dictionary", action: model.openDictionarySettings)
                 }
                 help("Check the selected microphone", icon: "mic", text: "If an input disappears, reconnect it or choose another in Settings → Audio. Within does not switch devices or restart capture silently.")
-                help("One window, fewer interruptions", icon: "macwindow", text: "Dictation, Notes and Help share this window’s sidebar. Settings opens in its own window from the sidebar, the Within menu or Command-comma. Closing the window leaves Within in the Dock and menu bar; Quit Within exits completely and asks before discarding active or pending dictation.")
+                help("One window, fewer interruptions", icon: "macwindow", text: "Home, History, Notes and Help share this window’s sidebar. Home shows words waiting for review, your latest dictation and today’s last few; History keeps the rest, if you turn it on. Settings opens in its own window from the sidebar, the Within menu or Command-comma. Closing the window leaves Within in the Dock and menu bar; Quit Within exits completely and asks before discarding active or pending dictation.")
                 help("Made to stay local", icon: "lock.shield", text: "The speech model is a separate, explicit download. Dictation itself runs on your Mac. No recordings are saved. Dictation history is kept only if you turn it on, only on this Mac, for as long as you choose. You choose when to check for and install app updates.")
             }.padding(.horizontal, 32).padding(.vertical, 30).frame(maxWidth: .infinity, alignment: .leading)
         }.frame(minWidth: 460, minHeight: 420).foregroundStyle(Palette.text).tint(Palette.accent)
@@ -743,8 +718,8 @@ private struct MeetingRetentionPicker: View {
                 Button { selection = option } label: {
                     Text(option.title).font(.system(size: 12, weight: selected ? .semibold : .regular))
                         .padding(.horizontal, 12).padding(.vertical, 7)
-                        .foregroundStyle(selected ? Palette.canvas : Palette.text)
-                        .background(selected ? AnyShapeStyle(Palette.text) : AnyShapeStyle(Palette.tint.opacity(0.7)), in: Capsule())
+                        .foregroundStyle(selected ? Palette.onAccent : Palette.text)
+                        .background(selected ? Palette.accent : Palette.tint, in: Capsule())
                         .contentShape(Capsule())
                 }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
             }

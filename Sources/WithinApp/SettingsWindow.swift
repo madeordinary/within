@@ -93,13 +93,13 @@ final class SettingsWindowController: NSObject, NSToolbarDelegate {
     }
 }
 
-/// The pane content of the Settings window, on the same warm surface as the main window's panel.
+/// The pane content of the Settings window, on the same paper canvas as the main window's panel.
 struct SettingsWindowView: View {
     @ObservedObject var model: AppModel
     var body: some View {
         let waiting = model.editingShortcut && !model.shortcutEditInSettingsWindow
         SettingsView(model: model)
-            // Cards keep the tinted look they had inside the main window's panel.
+            // Cards look as they do inside the main window's panel.
             .environment(\.insetPanel, true)
             .environment(\.inSettingsWindow, true)
             // A shortcut edit in the main window pauses dictation; Settings waits rather than opening a second sheet.
@@ -112,7 +112,7 @@ struct SettingsWindowView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Palette.surface)
+            .background(Palette.canvas)
             .foregroundStyle(Palette.text)
             .tint(Palette.accent)
     }

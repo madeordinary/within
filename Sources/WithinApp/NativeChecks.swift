@@ -749,7 +749,7 @@ func nativeChecks(to output: URL) throws {
     }
     let emptyDictionaryLeavesDictationUnchangedPassed = emptyDictionaryPassed && defaultOff.dictionary.entries.count == 1
         && matchers.allSatisfy { $0.isEmpty && $0.apply(to: transcribed) == DictionaryResult(unchanged: transcribed) }
-    // The Dictation space says when the dictionary can't be used, with a way to open it. Counts only, never words.
+    // Home says when the dictionary can't be used, with a way to open it. Counts only, never words.
     let unreadableLine = fixture("dictation-dictionary-unreadable")
     var openedDictionary = false
     unreadableLine.showDictionarySettings = { openedDictionary = true; unreadableLine.settingsSection = "Dictionary" }
@@ -1702,6 +1702,39 @@ func nativeChecks(to output: URL) throws {
     let insertLastPassed = copyRulesPassed && noneAtFirst && saysWhy && recentOffered && blankNotOffered && olderTimerKeepsNewer && expires && lockClears
         && pendingFirst && staleRefused && menuNone == nil && menuSome?.isEnabled == true
         && menuSome?.keyEquivalent == "" && menuKey?.keyEquivalent == "v"
+    // Paper & cobalt: every text color passes 4.5:1 on every ground in light and dark, and the pill's colors on its ink.
+    func readable(_ a: NSColor, _ b: NSColor) -> Bool { [false, true].allSatisfy { Palette.contrast(a, b, dark: $0) >= 4.5 } }
+    let inks = [Palette.textColor, Palette.secondaryColor, Palette.accentColor, Palette.warningColor, Palette.dangerColor]
+    let grounds = [Palette.canvasColor, Palette.surfaceColor, Palette.tintColor, Palette.sidebarColor, Palette.keyColor]
+    // The canvas resolves to its own light and dark values, so a broken appearance lookup can't pass as one palette twice.
+    let appearancesResolve = Palette.contrast(Palette.canvasColor, Palette.rgb(0xFAF8F3), dark: false) < 1.01
+        && Palette.contrast(Palette.canvasColor, Palette.rgb(0x15161A), dark: true) < 1.01
+    let paletteContrastPassed = appearancesResolve && inks.allSatisfy { ink in grounds.allSatisfy { readable(ink, $0) } }
+        && readable(Palette.onAccentColor, Palette.accentColor)
+        && [Palette.pillAccentColor, Palette.pillCautionColor, NSColor.white].allSatisfy { readable($0, Palette.pillInkColor) }
+        // The Stop button draws ink on the pill's cobalt.
+        && readable(Palette.pillInkColor, Palette.pillAccentColor)
+    // Home + History: History is its own page and title; the Latest card knows where the words went and copies them
+    // only when asked; Home's one-line summary names the shortcut, the microphone and cleanup when it's on.
+    let historyNavigation = AppNavigation()
+    let historyPageOpens = historyNavigation.navigate(to: .history, model: fixture("history"), blocked: false, confirmPracticeExit: { false })
+        && historyNavigation.page == .history && AppDelegate.windowTitle(.history) == "History · Within"
+    let latestModel = fixture("home-latest"), latestText = latestModel.recentDictation?.text
+    let latestBoard = NSPasteboard(name: NSPasteboard.Name("within-native-latest-\(UUID().uuidString)"))
+    defer { latestBoard.releaseGlobally() }
+    let latestUntouched = latestBoard.string(forType: .string) == nil
+    latestModel.copyRecentDictation(pasteboard: latestBoard)
+    // Home words the card from whether History was keeping dictations when these words were made.
+    let keptFlagPassed = latestModel.recentDictation?.keptInHistory == true
+        && { let off = fixture("ready"); off.setRecentDictation("Words.", sessionID: UUID(), app: "Notes", outcome: .inserted); return off.recentDictation?.keptInHistory == false }()
+    let latestPassed = keptFlagPassed && latestUntouched && latestText != nil && latestModel.recentDictation?.placeLabel == "Inserted into Notes"
+        && latestBoard.string(forType: .string) == latestText && latestModel.message.hasPrefix("Copied")
+    let copiedPlace = fixture("home-review"); copiedPlace.copyPending(pasteboard: latestBoard)
+    let copiedPlacePassed = copiedPlace.recentDictation?.placeLabel == "Copied · meant for Slack"
+    let summary = HomeSetupLine.summary(latestModel)
+    let homeSummaryPassed = summary.contains(latestModel.shortcutLabel) && summary.contains("Built-in Microphone")
+        && summary.contains("Clean up my words on") && !HomeSetupLine.summary(fixture("ready")).contains("Clean up")
+    let homeLayoutPassed = historyPageOpens && latestPassed && copiedPlacePassed && homeSummaryPassed
     let recordingStatus = counted("meeting-capsule-recording"), recordingMenu = statusMenu(recordingStatus)
     let recordingTitleItem = shownItem(recordingMenu, "Meeting · 1:12:04")
     let recordingMenuPassed = visibleTitles(recordingMenu) == [menuHead, "Meeting · 1:12:04", MeetingWords.muteHint, "Pause Meeting"] + meetingActions + menuTail
@@ -1877,6 +1910,8 @@ func nativeChecks(to output: URL) throws {
         "pillOutcomePassed": pillOutcomePassed,
         "insertLastPassed": insertLastPassed,
         "cleanupPassed": cleanupPassed,
+        "paletteContrastPassed": paletteContrastPassed,
+        "homeLayoutPassed": homeLayoutPassed,
         "meetingMenuItemsFollowRefusalOrderPassed": meetingMenuStatesPassed,
         "meetingBackupsOffByDefaultSwitchReachesLaterFolderPassed": meetingBackupsSwitchPassed,
         "meetingBackupChoiceAppliedAtLaunchOnlyToExistingFolderPassed": meetingBackupLaunchPassed,
@@ -1921,8 +1956,8 @@ func nativeChecks(to output: URL) throws {
         "emptyDictionaryLeavesDictationUnchangedPassed": emptyDictionaryLeavesDictationUnchangedPassed,
         "dictionaryUnreadableLineShownPassed": dictionaryUnreadableLineShownPassed,
         "updatePreviewWithoutNetworkPassed": updatesPassed,
-        "allPassed": roundtrip && userCopyPreserved && oversizeRefused && axTimeoutsPassed && readinessPassed && previewPreferencesUnchanged && transitionsPassed && historyStorePassed && historyPolicyPassed && notesStorePassed && notesGuardsPassed && meetingsStorePassed && meetingPreviewPassed && meetingRefusesCapturePassed && meetingStartRefusalsPassed && meetingWordsHonest && meetingUnloadPassed && meetingsDefaultOffPassed && meetingUpkeepPassed && meetingsBackupChoicePassed && meetingsSpacePassed && meetingSettingsHiddenPassed && settingsWindowPassed && typingFallbackPassed && pasteKeyPassed && heldWordsPassed && statusLinePassed && setupHistoryPassed && historyPlacesPassed && pillOutcomePassed && insertLastPassed && cleanupPassed && meetingMenuStatesPassed && meetingBackupsSwitchPassed && meetingBackupLaunchPassed && meetingRetentionChoicePassed && meetingFollowupsPassed && meetingRemindersPassed && meetingChecksReadNoAudioProcessListPassed && meetingIndicatorsPassed && dictionaryStorePassed && dictionaryProtectedPassed && dictionaryPreviewPassed && dictionaryRecoverySwitchPassed && dictionaryCopyOriginalPassed && dictionaryPracticeRestorePassed && emptyDictionaryLeavesDictationUnchangedPassed && dictionaryUnreadableLineShownPassed && updatesPassed,
-        "notTested": ["live note recording with a microphone", "note lock/sleep pause on a real Mac", "live history recording after real insertion", "physical custom shortcut events", "global paste shortcut", "live app insertion", "clipboard managers", "Universal Clipboard", "VoiceOver", "modal keyboard events", "login launch", "live dictation with dictionary entries in real apps", "dictionary editor, recovery switch, Dictation row, Practice and Notes controls with VoiceOver", "Time Machine inclusion on a real backup", "Spotlight exclusion of the Dictionary.noindex folder", "Time Machine exclusion and Spotlight exclusion of the Meetings.noindex folder", "Open dictionary navigation from the Dictation space in the running app"],
+        "allPassed": roundtrip && userCopyPreserved && oversizeRefused && axTimeoutsPassed && readinessPassed && previewPreferencesUnchanged && transitionsPassed && historyStorePassed && historyPolicyPassed && notesStorePassed && notesGuardsPassed && meetingsStorePassed && meetingPreviewPassed && meetingRefusesCapturePassed && meetingStartRefusalsPassed && meetingWordsHonest && meetingUnloadPassed && meetingsDefaultOffPassed && meetingUpkeepPassed && meetingsBackupChoicePassed && meetingsSpacePassed && meetingSettingsHiddenPassed && settingsWindowPassed && typingFallbackPassed && pasteKeyPassed && heldWordsPassed && statusLinePassed && setupHistoryPassed && historyPlacesPassed && pillOutcomePassed && insertLastPassed && cleanupPassed && paletteContrastPassed && homeLayoutPassed && meetingMenuStatesPassed && meetingBackupsSwitchPassed && meetingBackupLaunchPassed && meetingRetentionChoicePassed && meetingFollowupsPassed && meetingRemindersPassed && meetingChecksReadNoAudioProcessListPassed && meetingIndicatorsPassed && dictionaryStorePassed && dictionaryProtectedPassed && dictionaryPreviewPassed && dictionaryRecoverySwitchPassed && dictionaryCopyOriginalPassed && dictionaryPracticeRestorePassed && emptyDictionaryLeavesDictationUnchangedPassed && dictionaryUnreadableLineShownPassed && updatesPassed,
+        "notTested": ["live note recording with a microphone", "note lock/sleep pause on a real Mac", "live history recording after real insertion", "physical custom shortcut events", "global paste shortcut", "live app insertion", "clipboard managers", "Universal Clipboard", "VoiceOver", "modal keyboard events", "login launch", "live dictation with dictionary entries in real apps", "dictionary editor, recovery switch, Home rows, Practice and Notes controls with VoiceOver", "Time Machine inclusion on a real backup", "Spotlight exclusion of the Dictionary.noindex folder", "Time Machine exclusion and Spotlight exclusion of the Meetings.noindex folder", "Open dictionary navigation from Home in the running app", "Home and History pages with VoiceOver and keyboard navigation", "Home review card Insert into the original field in a real app"],
         "meetingsNotTested": ["a meeting started, paused, resumed, finished, continued or discarded from the Meetings space in the running app",
             "keyboard-only and VoiceOver passes over the library, setup and meeting screen, including rotors, Read latest and the Fixed tag's action",
             "whether VoiceOver speaks both the label and the value of the static-text turns, live rows, chips and Fixed tag (the tree is checked, not speech)",
@@ -1957,7 +1992,7 @@ func nativeChecks(to output: URL) throws {
             "the status menu during a meeting and while a reminder shows, with Control-F8 and VoiceOver, including the spelled-out time and the changing status item description",
             "Discard Meeting… from the status menu while another app is in front"]]
     try writeReport(report, to: output)
-    guard roundtrip && userCopyPreserved && oversizeRefused && axTimeoutsPassed && readinessPassed && previewPreferencesUnchanged && transitionsPassed && historyStorePassed && historyPolicyPassed && notesStorePassed && notesGuardsPassed && meetingsStorePassed && meetingPreviewPassed && meetingRefusesCapturePassed && meetingStartRefusalsPassed && meetingWordsHonest && meetingUnloadPassed && meetingsDefaultOffPassed && meetingUpkeepPassed && meetingsBackupChoicePassed && meetingsSpacePassed && meetingSettingsHiddenPassed && settingsWindowPassed && typingFallbackPassed && pasteKeyPassed && heldWordsPassed && statusLinePassed && setupHistoryPassed && historyPlacesPassed && pillOutcomePassed && insertLastPassed && cleanupPassed && meetingMenuStatesPassed && meetingBackupsSwitchPassed && meetingBackupLaunchPassed && meetingRetentionChoicePassed && meetingFollowupsPassed && meetingRemindersPassed && meetingChecksReadNoAudioProcessListPassed && meetingIndicatorsPassed && dictionaryStorePassed && dictionaryProtectedPassed && dictionaryPreviewPassed && dictionaryRecoverySwitchPassed && dictionaryCopyOriginalPassed && dictionaryPracticeRestorePassed && emptyDictionaryLeavesDictationUnchangedPassed && dictionaryUnreadableLineShownPassed && updatesPassed else { throw CompatibilityPaste.Failure.writeFailed }
+    guard roundtrip && userCopyPreserved && oversizeRefused && axTimeoutsPassed && readinessPassed && previewPreferencesUnchanged && transitionsPassed && historyStorePassed && historyPolicyPassed && notesStorePassed && notesGuardsPassed && meetingsStorePassed && meetingPreviewPassed && meetingRefusesCapturePassed && meetingStartRefusalsPassed && meetingWordsHonest && meetingUnloadPassed && meetingsDefaultOffPassed && meetingUpkeepPassed && meetingsBackupChoicePassed && meetingsSpacePassed && meetingSettingsHiddenPassed && settingsWindowPassed && typingFallbackPassed && pasteKeyPassed && heldWordsPassed && statusLinePassed && setupHistoryPassed && historyPlacesPassed && pillOutcomePassed && insertLastPassed && cleanupPassed && paletteContrastPassed && homeLayoutPassed && meetingMenuStatesPassed && meetingBackupsSwitchPassed && meetingBackupLaunchPassed && meetingRetentionChoicePassed && meetingFollowupsPassed && meetingRemindersPassed && meetingChecksReadNoAudioProcessListPassed && meetingIndicatorsPassed && dictionaryStorePassed && dictionaryProtectedPassed && dictionaryPreviewPassed && dictionaryRecoverySwitchPassed && dictionaryCopyOriginalPassed && dictionaryPracticeRestorePassed && emptyDictionaryLeavesDictationUnchangedPassed && dictionaryUnreadableLineShownPassed && updatesPassed else { throw CompatibilityPaste.Failure.writeFailed }
 }
 
 /// One element of the accessibility tree as VoiceOver receives it.

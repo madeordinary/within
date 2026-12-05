@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import WithinCore
 
-enum AppPage { case home, notes, meetings, help, setup, recovery }
+enum AppPage { case home, history, notes, meetings, help, setup, recovery }
 
 /// Presentation state is transient; navigating never starts capture or clears words.
 @MainActor
@@ -60,10 +60,10 @@ struct AppWindowView: View {
                     let panel = RoundedRectangle(cornerRadius: 12, style: .continuous)
                     content.frame(maxWidth: .infinity, maxHeight: .infinity)
                         .environment(\.insetPanel, true)
-                        .background(Palette.surface, in: panel).clipShape(panel)
-                        .shadow(color: .black.opacity(0.06), radius: 8, y: 1)
+                        .background(Palette.canvas, in: panel).clipShape(panel)
+                        .overlay(panel.strokeBorder(Palette.line))
                         .padding(.vertical, 10).padding(.trailing, 10)
-                }
+                }.background(Palette.sidebar)
             }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Palette.canvas).foregroundStyle(Palette.text).tint(Palette.accent)
@@ -71,7 +71,9 @@ struct AppWindowView: View {
     @ViewBuilder private var content: some View {
         switch navigation.page {
         case .home, .setup:
-            MainView(model: model, practiceExpanded: navigation.practiceExpanded, togglePractice: togglePractice, showMeeting: { navigate(.meetings) })
+            MainView(model: model, practiceExpanded: navigation.practiceExpanded, togglePractice: togglePractice, showMeeting: { navigate(.meetings) },
+                     showHistory: { navigate(.history) })
+        case .history: HistoryPage(model: model)
         case .notes: NotesView(model: model)
         case .meetings: MeetingsView(model: model, meetings: model.meetings)
         case .help: HelpView(model: model)
@@ -80,7 +82,8 @@ struct AppWindowView: View {
     }
 }
 
-/// Spaces appear only once they work: Dictation and Notes, and Meetings only behind its developer default. No placeholder tabs.
+/// Spaces appear only once they work: Home, History and Notes, and Meetings only behind its developer default. No placeholder
+/// tabs. Words waiting for review are part of Home, so Home carries their notice instead of a row that comes and goes.
 struct SidebarView: View {
     @ObservedObject var model: AppModel
     let page: AppPage
@@ -89,14 +92,13 @@ struct SidebarView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Brand(compact: true).padding(.horizontal, 10).padding(.top, 46).padding(.bottom, 22)
-            item("Dictation", icon: "waveform", selected: page == .home) { navigate(.home) }
+            item("Home", icon: "house", selected: page == .home, emphasized: model.hasWordsToReview,
+                 badge: model.hasWordsToReview ? "To review" : nil) { navigate(.home) }
+            item("History", icon: "clock.arrow.circlepath", selected: page == .history) { navigate(.history) }
             item("Notes", icon: "note.text", selected: page == .notes, emphasized: model.isRecordingNote) { navigate(.notes) }
             if model.showsMeetingsSpace {
                 item("Meetings", icon: "person.2.wave.2", selected: page == .meetings, emphasized: model.activeCapture == .meeting,
                      badge: Self.meetingsBadge(phase: model.meetings.phase, toReview: model.meetingsToReview.count)) { navigate(.meetings) }
-            }
-            if model.hasWordsToReview {
-                item("Words to review", icon: "text.bubble", selected: page == .recovery, emphasized: true) { navigate(.recovery) }
             }
             Spacer(minLength: 24)
             // Settings opens its own window, so this row never expands, moves or stays selected.
@@ -156,12 +158,15 @@ private struct SidebarBadgeValue: ViewModifier {
     }
 }
 
+/// Home: what needs you first. Words waiting for review, then the latest dictation, then today's last few. How
+/// dictation is set up is one line here; changing it happens in Settings. Setup controls appear only when they need you.
 struct MainView: View {
     @ObservedObject var model: AppModel
     var practiceExpanded = false
     var togglePractice: (Bool) -> Void = { _ in }
     /// Opens the Meetings space while a meeting is open.
     var showMeeting: (() -> Void)?
+    var showHistory: () -> Void = {}
     @FocusState private var changeFocus: LastDictationChangeRow.Control?
     /// VoiceOver's cursor on the row; keyboard focus alone can't reach buttons while keyboard navigation is off.
     @AccessibilityFocusState private var changeVoiceOverFocus: LastDictationChangeRow.Control?
@@ -213,7 +218,10 @@ struct MainView: View {
                         Text(subtitle)
                             .font(.system(size: 13)).foregroundStyle(Palette.secondary)
                     }
-                    SessionStatusView(model: model, focusRequest: statusFocusRequest, showMeeting: showMeeting)
+                    VStack(alignment: .leading, spacing: 10) {
+                        SessionStatusView(model: model, focusRequest: statusFocusRequest, showMeeting: showMeeting, reviewOnPage: true)
+                        if !needsSetup { HomeSetupLine(model: model) }
+                    }
                     // The dictionary can't do what the user set up; the words are written as transcribed.
                     if let line = model.dictionaryAttentionLine {
                         HStack(spacing: 10) {
@@ -223,10 +231,7 @@ struct MainView: View {
                             Button("Open dictionary", action: model.openDictionarySettings).quietAction()
                         }
                     }
-                    if model.lastDictationChange != nil || model.lastChangeExpiredWhileFocused {
-                        LastDictationChangeRow(model: model, focus: $changeFocus, voiceOverFocus: $changeVoiceOverFocus) { statusFocusRequest += 1 }
-                            .id("lastChange")
-                    }
+                    if model.hasWordsToReview { HomeReviewSection(model: model) }
                     if let release = model.availableUpdate {
                         HStack(spacing: 10) {
                             Image(systemName: "arrow.down.circle").foregroundStyle(Palette.accent).accessibilityHidden(true)
@@ -251,31 +256,48 @@ struct MainView: View {
                             Button("Continue setup") { model.showSetup?() }.primaryAction()
                         }.withinSurface()
                     } else {
-                        VStack(alignment: .leading, spacing: 0) {
-                            ShortcutControl(model: model, hero: true).padding(18)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(Palette.tint)
-                            MicrophoneControls(model: model).padding(14)
+                        // Only what needs fixing shows here; everything else about setup lives in Settings.
+                        if !model.selectedInputAvailable {
+                            MicrophoneControls(model: model).withinSurface(padding: 14)
                         }
-                        .background(Palette.surface)
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Palette.line))
                         if !model.accessibilityAllowed {
                             PermissionRow(title: "Accessibility", detail: "Allow insertion into other apps. Practice and Copy are available without it.", allowed: false, action: model.requestAccessibility)
                         }
                         if !model.shortcutAvailable && !(model.dictationShortcut.isModifierOnly && !model.accessibilityAllowed) {
-                            Label("This shortcut is in use. Choose another in Settings or use the menu bar.", systemImage: "exclamationmark.triangle")
-                                .font(.system(size: 12)).foregroundStyle(Palette.warning)
+                            HStack(spacing: 10) {
+                                Label("This shortcut is in use. Choose another in Settings or use the menu bar.", systemImage: "exclamationmark.triangle")
+                                    .font(.system(size: 12)).foregroundStyle(Palette.warning).fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 8)
+                                Button("Choose…") { model.showGeneralSettings?() }.quietAction()
+                                    .accessibilityLabel("Choose another shortcut in Settings")
+                            }
                         }
+                    }
+                    let recent = model.recentDictation.flatMap { $0.isExpired(at: Date()) ? nil : $0 }
+                    let showsChange = model.lastDictationChange != nil || model.lastChangeExpiredWhileFocused
+                    // The original transcription sits under the card only when it belongs to the same dictation.
+                    let changeIsLatest = recent != nil && model.lastDictationChange?.sessionID == recent?.sessionID
+                    if recent != nil || showsChange {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HomeSectionTitle(recent != nil ? "Latest" : "Original transcription")
+                            if let recent {
+                                LatestDictationCard(model: model, recent: recent) { statusFocusRequest += 1 }
+                            }
+                            if showsChange {
+                                if recent != nil && !changeIsLatest { HomeSectionTitle("Original transcription").padding(.top, 8) }
+                                LastDictationChangeRow(model: model, focus: $changeFocus, voiceOverFocus: $changeVoiceOverFocus) { statusFocusRequest += 1 }
+                                    .id("lastChange")
+                            }
+                        }
+                    }
+                    if !needsSetup || model.historyRetention != nil {
+                        HomeHistorySummary(model: model, showHistory: showHistory, openSettings: { model.showHistorySettings?() })
                     }
                     DisclosureGroup(isExpanded: Binding(get: { practiceExpanded }, set: togglePractice)) {
                         PracticeView(model: model, embedded: true).padding(.top, 14)
                     } label: {
                         Label("Try dictation here", systemImage: "mic").font(.system(size: 13, weight: .semibold))
                     }.withinSurface(padding: 14).id("practice")
-                    if !needsSetup || model.historyRetention != nil {
-                        HistorySection(model: model, openSettings: { model.showHistorySettings?() }).padding(.top, 6)
-                    }
                 }.padding(.horizontal, 32).padding(.top, 30).padding(.bottom, 16)
             }
             .onChange(of: practiceExpanded) { _, expanded in
@@ -302,6 +324,179 @@ struct MainView: View {
     /// Keyboard or VoiceOver focus on the row defers the 5-minute removal until both have left.
     private func lastChangeFocusChanged() {
         if changeFocus == nil && changeVoiceOverFocus == nil { model.lastChangeRowLostFocus() } else { model.lastChangeRowHasFocus = true }
+    }
+}
+
+
+/// A small heading for a part of Home: "Waiting for review", "Latest", "Today".
+struct HomeSectionTitle: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+    var body: some View {
+        Text(text).font(.system(size: 12, weight: .bold)).foregroundStyle(Palette.secondary).accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// How dictation is set up, in one line: the shortcut and gesture, the microphone, and cleanup when it's on.
+struct HomeSetupLine: View {
+    @ObservedObject var model: AppModel
+    static func summary(_ model: AppModel) -> String {
+        [model.shortcutLabel + (model.mode == .hold ? ", hold to talk" : ", press to start"), model.microphoneName,
+         model.cleanupEnabled ? "Clean up my words on" : nil].compactMap { $0 }.joined(separator: " · ")
+    }
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(Self.summary(model)).font(.system(size: 12)).foregroundStyle(Palette.secondary).lineLimit(1).truncationMode(.middle)
+            Button("Change…") { model.showGeneralSettings?() }.buttonStyle(.link).font(.system(size: 12)).foregroundStyle(Palette.accent).fixedSize()
+                .accessibilityLabel("Change the shortcut in Settings")
+        }
+    }
+}
+
+/// Words waiting for review, at the top of Home: the pending dictation with Insert, Copy and Discard, and a line for
+/// earlier words. The review page keeps the rest: the original transcription and each earlier dictation.
+struct HomeReviewSection: View {
+    @ObservedObject var model: AppModel
+    /// The dictation a Discard confirmation was opened for: a newer one reaching review meanwhile is never discarded.
+    @State private var discardingSession: UUID?
+    private var busy: Bool { model.workerBusy || model.returning || model.insertingLast }
+    private var reviewLabel: String {
+        let extras = [model.session.dictionaryChanges.isEmpty ? nil : "both versions of these words", model.heldWords.isEmpty ? nil : "earlier words"].compactMap { $0 }
+        return extras.isEmpty ? "Review" : "Review, with " + extras.joined(separator: " and ")
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HomeSectionTitle("Waiting for review")
+            if model.phase == .recovery { pending }
+            if !model.heldWords.isEmpty { earlier }
+        }
+        .confirmationDialog("Discard these words?", isPresented: Binding(get: { discardingSession != nil }, set: { if !$0 { discardingSession = nil } })) {
+            Button("Discard words", role: .destructive) {
+                if let id = discardingSession, model.session.isCurrent(id) { model.discardPendingWords() }
+                discardingSession = nil
+            }
+            Button("Keep words", role: .cancel) { discardingSession = nil }
+        } message: { Text("This removes the pending dictation. It cannot be undone.") }
+        .onChange(of: model.session.id) { discardingSession = nil }
+        .onChange(of: model.boundaryCount) { discardingSession = nil }
+    }
+    private var pending: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Label("Waiting", systemImage: "exclamationmark.circle").font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.warning)
+                if let app = model.recoveryAppName {
+                    Text("· Meant for \(app)").font(.system(size: 12)).foregroundStyle(Palette.secondary)
+                }
+            }
+            if !model.recoveryDetail.isEmpty {
+                Text(model.recoveryDetail).font(.system(size: 12)).foregroundStyle(Palette.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Text(model.pendingText).font(.system(size: 15)).lineSpacing(3).lineLimit(4).textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading).accessibilityLabel("Pending dictation").accessibilityValue(model.pendingText)
+            // Insert and Copy use whichever version is showing; the review page switches between them.
+            if !model.session.dictionaryChanges.isEmpty {
+                Text(model.session.showingOriginal ? "Showing the original transcription."
+                     : "\(AppModel.changeSummary(model.session.dictionaryChanges)). Showing \(AppModel.editedName(model.session.dictionaryChanges)).")
+                    .font(.system(size: 12)).foregroundStyle(Palette.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            // At the narrowest window the review link moves under the actions instead of squeezing them.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { actions; Spacer(minLength: 8); reviewLink }
+                VStack(alignment: .leading, spacing: 8) { HStack(spacing: 8) { actions }; reviewLink }
+            }
+            Text("Copy uses your clipboard. Other apps, clipboard managers, and Universal Clipboard may read or sync these words.")
+                .font(.system(size: 11)).foregroundStyle(Palette.secondary).fixedSize(horizontal: false, vertical: true)
+        }.withinSurface(padding: 16)
+    }
+    @ViewBuilder private var actions: some View {
+        Button("Insert into \(model.targetName)", action: model.returnToOriginal).lineLimit(1).truncationMode(.middle)
+            .buttonStyle(CapsuleButtonStyle(prominent: model.canReturn)).disabled(!model.canReturn || model.workerBusy)
+        Button("Copy") { model.copyPending() }.fixedSize().buttonStyle(CapsuleButtonStyle(prominent: !model.canReturn)).disabled(busy)
+        Button("Discard…", role: .destructive) { discardingSession = model.session.id }.fixedSize().quietAction().disabled(busy)
+    }
+    private var reviewLink: some View {
+        Button("Review…") { model.showRecovery?() }.buttonStyle(.link).foregroundStyle(Palette.accent).fixedSize()
+            .accessibilityLabel(reviewLabel)
+    }
+    private var earlier: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "tray.full").foregroundStyle(Palette.secondary).accessibilityHidden(true)
+            Text(model.heldWords.count == 1 ? "1 earlier dictation is waiting." : "\(model.heldWords.count) earlier dictations are waiting.")
+                .font(.system(size: 12))
+            Spacer(minLength: 8)
+            Button("Review…") { model.showRecovery?() }.quietAction().accessibilityLabel("Review earlier words")
+        }.withinSurface(padding: 12)
+    }
+}
+
+/// The newest dictation, in memory for five minutes: where it went, its words, Copy, and how to insert it again.
+/// Insert Last Dictation types into the app in front, so it runs from the menu bar or ⌃⌘V, never from this window.
+struct LatestDictationCard: View {
+    @ObservedObject var model: AppModel
+    let recent: RecentDictation
+    /// Called when the card goes (5 minutes, lock, sleep) while VoiceOver is on its Copy button, so VoiceOver moves to
+    /// the status line instead of losing its place.
+    var removedWhileFocused: () -> Void = {}
+    @AccessibilityFocusState private var copyVoiceOverFocused: Bool
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text([recent.placeLabel, recent.date.formatted(date: .omitted, time: .shortened)].compactMap { $0 }.joined(separator: " · "))
+                .font(.system(size: 11)).foregroundStyle(Palette.secondary)
+            Text(recent.text).font(.system(size: 14)).lineSpacing(2).lineLimit(3).textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(alignment: .center, spacing: 12) {
+                Button("Copy", action: { model.copyRecentDictation() }).quietAction().accessibilityLabel("Copy last dictation")
+                    .accessibilityFocused($copyVoiceOverFocused)
+                Text(model.insertLastShortcutActive ? "To insert it again, click into a text field and press ⌃⌘V."
+                     : "To insert it again, click into a text field, then choose Insert Last Dictation in the menu bar.")
+                    .font(.system(size: 11)).foregroundStyle(Palette.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Text((recent.keptInHistory ? "This card is kept in memory for 5 minutes; History keeps its own entry." : "Kept in memory for 5 minutes, never saved.")
+                 + " Copy uses your clipboard; other apps and Universal Clipboard may read or sync it.")
+                .font(.system(size: 11)).foregroundStyle(Palette.secondary).fixedSize(horizontal: false, vertical: true)
+        }.withinSurface(padding: 14)
+            .accessibilityElement(children: .contain).accessibilityLabel("Last dictation")
+            .onDisappear { if copyVoiceOverFocused { removedWhileFocused() } }
+    }
+}
+
+/// Home's view of History: the one-time choice while it's undecided, then today's last three dictations.
+/// With History off, Home says nothing more; the History page explains how to turn it on.
+struct HomeHistorySummary: View {
+    @ObservedObject var model: AppModel
+    var showHistory: () -> Void
+    var openSettings: () -> Void
+    private var keeping: Bool { model.historyRetention?.keepsHistory == true }
+    var body: some View {
+        if model.historyRetention == nil {
+            HistoryOptInCard(model: model)
+        } else if model.historyNeedsReconfirmation && keeping {
+            HistoryReconfirmCard(model: model, openSettings: openSettings)
+        } else if keeping {
+            let today = model.history.filter { Calendar.current.isDateInToday($0.date) }.sorted { $0.date > $1.date }
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    HomeSectionTitle("Today")
+                    Spacer()
+                    Button("See all in History", action: showHistory).buttonStyle(.link).font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Palette.accent)
+                }
+                if !model.historyMessage.isEmpty {
+                    Text(model.historyMessage).font(.system(size: 11)).foregroundStyle(Palette.secondary)
+                }
+                if today.isEmpty {
+                    Text("Nothing yet today. Words you insert, copy or leave for review appear here and in History.")
+                        .font(.system(size: 12)).foregroundStyle(Palette.secondary)
+                } else {
+                    VStack(spacing: 0) {
+                        ForEach(Array(today.prefix(3).enumerated()), id: \.element.id) { index, entry in
+                            if index > 0 { Divider().padding(.leading, 84) }
+                            HistoryRow(entry: entry, copy: { model.copyHistoryEntry(entry) }, delete: { model.deleteHistoryEntry(entry.id) })
+                        }
+                    }.withinSurface(padding: 2)
+                }
+            }
+        }
     }
 }
 
@@ -369,6 +564,8 @@ struct SessionStatusView: View {
     var focusRequest = 0
     /// The meeting's own screen; the only control while a meeting is open.
     var showMeeting: (() -> Void)?
+    /// Home shows waiting words in their own section, so its status line doesn't repeat a Review button.
+    var reviewOnPage = false
     @AccessibilityFocusState private var messageFocused: Bool
     /// Dictation's Stop and Cancel would end a meeting's session, so a meeting gets its own status and none of them.
     static func showsDictationControls(_ model: AppModel) -> Bool { model.activeCapture != .meeting }
@@ -413,7 +610,7 @@ struct SessionStatusView: View {
                 .background(Palette.tint.opacity(0.5), in: Capsule())
             Spacer(minLength: 6)
             if model.isActive { Button("Stop", action: model.stop).primaryAction(); Button("Cancel", action: model.cancel).quietAction() }
-            else if model.phase == .recovery || (!model.heldWords.isEmpty && !model.workerBusy) { Button("Review words") { model.showRecovery?() }.primaryAction() }
+            else if !reviewOnPage, model.phase == .recovery || (!model.heldWords.isEmpty && !model.workerBusy) { Button("Review words") { model.showRecovery?() }.primaryAction() }
             else if model.workerBusy { ProgressView().controlSize(.small).accessibilityLabel("Finishing current work") }
         }.onChange(of: focusRequest) { messageFocused = true }
     }
@@ -514,7 +711,7 @@ struct SetupView: View {
                         heading(model.modelVerified ? "Local speech is ready." : "Keep transcription local.", detail: model.modelVerified ? "Your speech model is installed. You can dictate without an internet connection." : "Download the speech model once. Your recordings and transcripts aren’t sent to a transcription service.")
                         ModelPanel(model: model, allowRemoval: !model.modelVerified).withinSurface()
                     } else if step == 3 {
-                        heading("Make the shortcut yours.", detail: "Choose a key and how it behaves. Then try a few words on the Dictation page.")
+                        heading("Make the shortcut yours.", detail: "Choose a key and how it behaves. Then try a few words on Home.")
                         ActivationControls(model: model).withinSurface()
                         MicrophoneControls(model: model).withinSurface()
                         if !model.microphoneAllowed {
@@ -549,8 +746,8 @@ struct SetupView: View {
                                     Button { model.setAutomaticUpdateChecks(value) } label: {
                                         Text(label).font(.system(size: 12, weight: selected ? .semibold : .regular))
                                             .padding(.horizontal, 12).padding(.vertical, 7)
-                                            .foregroundStyle(selected ? Palette.canvas : Palette.text)
-                                            .background(selected ? AnyShapeStyle(Palette.text) : AnyShapeStyle(Palette.tint.opacity(0.7)), in: Capsule())
+                                            .foregroundStyle(selected ? Palette.onAccent : Palette.text)
+                                            .background(selected ? Palette.accent : Palette.tint, in: Capsule())
                                             .contentShape(Capsule())
                                     }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
                                 }
@@ -650,6 +847,7 @@ struct PracticeView: View {
                     .accessibilityLabel("Practice text")
                     .accessibilityHint(model.practiceText.isEmpty ? "Try saying: A little more room to think. Your words appear here after you finish. Kept until you clear them or quit." : "Kept until you clear these words or quit.")
             }.frame(minHeight: 140).background(embedded ? Palette.canvas : Palette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Palette.line))
             if let change = model.practiceChange {
                 VStack(alignment: .leading, spacing: 8) {
                     DictionaryPairsText(prefix: "\(AppModel.changeSummary(change.changes)): ", changes: change.changes)
@@ -736,7 +934,7 @@ struct RecoveryView: View {
         ScrollView {
             Text(model.pendingText).textSelection(.enabled).font(.system(size: 16)).lineSpacing(5)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(18)
-        }.frame(minHeight: 120, maxHeight: 260).background(Palette.canvas.opacity(0.75), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }.frame(minHeight: 120, maxHeight: 260).withinWell()
             .accessibilityLabel("Pending dictation")
             .accessibilityValue(model.session.alternateTranscript == nil ? "" : model.session.showingOriginal ? "Original transcription"
                 : AppModel.editedName(model.session.dictionaryChanges).prefix(1).uppercased() + AppModel.editedName(model.session.dictionaryChanges).dropFirst())
@@ -804,7 +1002,7 @@ struct RecoveryView: View {
                         Button("Copy") { model.copyHeld(held.id) }.quietAction().accessibilityLabel("Copy \(name)")
                         Button("Discard…", role: .destructive) { discardingHeld = held.id }.quietAction().accessibilityLabel("Discard \(name)")
                     }
-                }.padding(16).background(Palette.canvas.opacity(0.75), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }.padding(16).withinWell(cornerRadius: 12)
                     .accessibilityElement(children: .contain).accessibilityLabel(name.prefix(1).capitalized + name.dropFirst())
             }
             if model.phase != .recovery {
@@ -820,9 +1018,9 @@ struct PillView: View {
     static let height: CGFloat = 52
     @ObservedObject var model: AppModel
     @State private var levels: [CGFloat] = []
-    private let ink = Color(nsColor: NSColor(srgbRed: 0.075, green: 0.075, blue: 0.078, alpha: 1))
-    private let mint = Color(nsColor: NSColor(srgbRed: 0.58, green: 0.80, blue: 0.72, alpha: 1))
-    private let amber = Color(nsColor: NSColor(srgbRed: 0.96, green: 0.74, blue: 0.40, alpha: 1))
+    private let ink = Palette.pillInk
+    private let go = Palette.pillAccent
+    private let caution = Palette.pillCaution
     /// While listening, a known reason Within won't type into the app in front replaces "Listening".
     private var status: String {
         model.phase == .recording ? (model.audioFlowing ? model.typingHint ?? "Listening" : "Starting mic…") : model.phase == .preparing ? "Preparing…" : "Finishing…"
@@ -848,7 +1046,7 @@ struct PillView: View {
         let look = Self.outcomeLook(outcome)
         return HStack(spacing: 10) {
             Image(systemName: look.symbol).font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(outcome == .inserted ? mint : outcome == .noSpeech ? .white.opacity(0.7) : amber)
+                .foregroundStyle(outcome == .inserted ? go : outcome == .noSpeech ? .white.opacity(0.7) : caution)
                 .accessibilityHidden(true)
             Text(look.text).font(.system(size: 13, weight: .medium)).lineLimit(1)
         }.frame(width: Self.width, height: Self.height)
@@ -862,7 +1060,7 @@ struct PillView: View {
     private var recordingBody: some View {
         HStack(spacing: 12) {
             if model.phase == .recording && model.audioFlowing {
-                LevelBars(levels: levels.isEmpty ? LevelBars.seed(Double(model.level)) : levels, color: model.typingHint == nil ? mint : amber)
+                LevelBars(levels: levels.isEmpty ? LevelBars.seed(Double(model.level)) : levels, color: model.typingHint == nil ? go : caution)
                     .accessibilityElement().accessibilityLabel("Microphone level")
                     .accessibilityValue("\(Int(model.level * 100)) percent")
             } else {
@@ -879,7 +1077,7 @@ struct PillView: View {
             if model.phase == .recording {
                 Button(action: model.stop) {
                     RoundedRectangle(cornerRadius: 2.5).fill(ink).frame(width: 10, height: 10)
-                        .frame(width: 30, height: 30).background(mint, in: Circle())
+                        .frame(width: 30, height: 30).background(go, in: Circle())
                 }.buttonStyle(.plain).help("Stop and transcribe").accessibilityLabel("Stop and transcribe")
             }
             Button(action: model.cancel) {
@@ -923,7 +1121,7 @@ struct DiagnosticsView: View {
             Text("Review diagnostics").font(.system(size: 24, weight: .semibold))
             Text("Nothing is sent automatically. This is the complete report that will be saved, including content-free timings for up to the last 30 dictations since Within opened.").font(.system(size: 12)).foregroundStyle(Palette.secondary)
             ScrollView { Text(text).font(.system(size: 11, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(12) }
-                .frame(height: 330).background(Palette.surface, in: RoundedRectangle(cornerRadius: 8))
+                .frame(height: 330).withinWell(cornerRadius: 8)
             if !saveMessage.isEmpty { Text(saveMessage).font(.system(size: 12)) }
             HStack {
                 Button("Save report…") {

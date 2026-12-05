@@ -2,29 +2,71 @@ import AppKit
 import SwiftUI
 import WithinCore
 
-/// Application content colors. Window chrome, focus and control behavior stay native.
-/// Surfaces and text are neutral; green is the one signature color, kept for the brand,
-/// selection and the primary action, as in the other Made Ordinary apps.
+/// Application content colors: Paper & cobalt. Window chrome, focus and control behavior stay native.
+/// Paper surfaces and near-black ink are neutral; cobalt is the one signature color, kept for the brand mark, selection
+/// and the primary action. Every text pair here passes 4.5:1 in light and dark (checked by the native checks).
 enum Palette {
-    private static func adaptive(_ light: UInt32, _ dark: UInt32) -> Color {
-        Color(nsColor: NSColor(name: nil) { appearance in
-            let value = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
-            return NSColor(srgbRed: Double((value >> 16) & 255) / 255,
-                           green: Double((value >> 8) & 255) / 255,
-                           blue: Double(value & 255) / 255, alpha: 1)
-        })
+    static func rgb(_ value: UInt32) -> NSColor {
+        NSColor(srgbRed: Double((value >> 16) & 255) / 255, green: Double((value >> 8) & 255) / 255,
+                blue: Double(value & 255) / 255, alpha: 1)
     }
-    static let canvas = adaptive(0xF5F4F0, 0x161616)
-    static let surface = adaptive(0xFFFFFF, 0x1F1F1F)
-    static let accent = adaptive(0x00624C, 0x94CDB7)
-    static let onAccent = adaptive(0xFFFFFF, 0x12372A)
-    static let text = adaptive(0x1D1D1F, 0xF5F5F2)
-    static let secondary = adaptive(0x6E6E73, 0xA1A1A6)
-    static let tint = adaptive(0xE4EDE8, 0x23302A)
-    static let line = adaptive(0xDDDBD6, 0x3A3A3C)
-    static let warning = adaptive(0x805212, 0xF2CF88)
-    static let key = adaptive(0xFFFFFF, 0x2C2C2E)
-    static let danger = adaptive(0xA3322B, 0xF2A69E)
+    static func adaptive(_ light: UInt32, _ dark: UInt32) -> NSColor {
+        NSColor(name: nil) { appearance in
+            rgb(appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light)
+        }
+    }
+    /// The page under the content: the main window's panel and the Settings window.
+    static let canvasColor = adaptive(0xFAF8F3, 0x15161A)
+    /// Cards and wells on the canvas, always with a `line` border.
+    static let surfaceColor = adaptive(0xFFFFFF, 0x1F2026)
+    static let accentColor = adaptive(0x2346D8, 0x8FA6FF)
+    static let onAccentColor = adaptive(0xFFFFFF, 0x0D1330)
+    static let textColor = adaptive(0x1A1A1A, 0xF3F1EC)
+    static let secondaryColor = adaptive(0x5C5A55, 0xA7A6A1)
+    static let tintColor = adaptive(0xE6EBFC, 0x232842)
+    static let lineColor = adaptive(0xE3DFD6, 0x34353D)
+    static let warningColor = adaptive(0x8A4B00, 0xF0C064)
+    static let dangerColor = adaptive(0xA3322B, 0xF2A69E)
+    /// The window behind the sidebar, a step away from the canvas.
+    static let sidebarColor = adaptive(0xF2EEE5, 0x0F1013)
+
+    static let canvas = Color(nsColor: canvasColor)
+    static let surface = Color(nsColor: surfaceColor)
+    static let accent = Color(nsColor: accentColor)
+    static let onAccent = Color(nsColor: onAccentColor)
+    static let text = Color(nsColor: textColor)
+    static let secondary = Color(nsColor: secondaryColor)
+    static let tint = Color(nsColor: tintColor)
+    static let line = Color(nsColor: lineColor)
+    static let warning = Color(nsColor: warningColor)
+    static let keyColor = adaptive(0xFFFFFF, 0x2A2B31)
+    static let key = Color(nsColor: keyColor)
+    static let danger = Color(nsColor: dangerColor)
+    static let sidebar = Color(nsColor: sidebarColor)
+
+    /// The recording pill is always dark, over any app, so its colors are fixed: the palette's dark-mode cobalt for
+    /// listening and a result that worked, its dark-mode amber for a caution.
+    static let pillInkColor = rgb(0x131314)
+    static let pillAccentColor = rgb(0x8FA6FF)
+    static let pillCautionColor = rgb(0xF0C064)
+    static let pillInk = Color(nsColor: pillInkColor)
+    static let pillAccent = Color(nsColor: pillAccentColor)
+    static let pillCaution = Color(nsColor: pillCautionColor)
+
+    /// WCAG contrast between two colors as they resolve in one appearance.
+    static func contrast(_ first: NSColor, _ second: NSColor, dark: Bool) -> Double {
+        var result = 1.0
+        NSAppearance(named: dark ? .darkAqua : .aqua)!.performAsCurrentDrawingAppearance {
+            func luminance(_ color: NSColor) -> Double {
+                guard let c = color.usingColorSpace(.sRGB) else { return 0 }
+                func channel(_ v: CGFloat) -> Double { let v = Double(v); return v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
+                return 0.2126 * channel(c.redComponent) + 0.7152 * channel(c.greenComponent) + 0.0722 * channel(c.blueComponent)
+            }
+            let a = luminance(first), b = luminance(second)
+            result = (max(a, b) + 0.05) / (min(a, b) + 0.05)
+        }
+        return result
+    }
 }
 
 enum Typography {
@@ -45,7 +87,7 @@ struct CapsuleButtonStyle: ButtonStyle {
             configuration.label.font(.system(size: 13, weight: .medium))
                 .padding(.horizontal, 16).padding(.vertical, 8)
                 .foregroundStyle(prominent ? Palette.onAccent : destructive ? Palette.danger : Palette.text)
-                .background(prominent ? AnyShapeStyle(Palette.accent) : AnyShapeStyle(Palette.tint.opacity(0.8)), in: Capsule())
+                .background(prominent ? Palette.accent : Palette.tint, in: Capsule())
                 .opacity(enabled ? (configuration.isPressed ? 0.78 : 1) : 0.38)
                 .contentShape(Capsule())
         }
@@ -56,6 +98,14 @@ extension View {
     func primaryAction() -> some View { buttonStyle(CapsuleButtonStyle(prominent: true)) }
     func quietAction() -> some View { buttonStyle(CapsuleButtonStyle(prominent: false)) }
     func withinSurface(padding: CGFloat = 20) -> some View { modifier(SurfaceStyle(padding: padding)) }
+    /// A white well with a hairline border, for text and search fields that sit straight on the canvas.
+    func withinWell(cornerRadius: CGFloat = 14) -> some View {
+        background(Palette.surface, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).strokeBorder(Palette.line))
+    }
+    func withinCapsuleWell() -> some View {
+        background(Palette.surface, in: Capsule()).overlay(Capsule().strokeBorder(Palette.line))
+    }
 }
 
 private struct InsetPanelKey: EnvironmentKey { static let defaultValue = false }
@@ -67,15 +117,17 @@ extension EnvironmentValues {
     }
 }
 
-/// Raised white cards on the paper canvas; quiet tinted groups inside the content panel.
+/// White cards with a hairline border on the paper canvas, so a card reads as a card without relying on shade alone.
+/// Outside the content panel (sheets and setup) they also lift slightly.
 private struct SurfaceStyle: ViewModifier {
     let padding: CGFloat
     @Environment(\.insetPanel) private var insetPanel
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: insetPanel ? 14 : 18, style: .continuous)
         content.frame(maxWidth: .infinity, alignment: .leading).padding(padding)
-            .background(insetPanel ? Palette.canvas.opacity(0.75) : Palette.surface, in: shape)
-            .shadow(color: .black.opacity(insetPanel ? 0 : 0.05), radius: 10, y: 3)
+            .background(Palette.surface, in: shape)
+            .overlay(shape.strokeBorder(Palette.line))
+            .shadow(color: .black.opacity(insetPanel ? 0 : 0.04), radius: 10, y: 3)
     }
 }
 

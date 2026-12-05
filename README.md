@@ -17,9 +17,9 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/within-dictation-dark.png">
-    <img src="docs/images/within-dictation-light.png" alt="Within's Dictation page: a sidebar with Dictation, Notes, Settings and Help; the dictation shortcut shown as a Left Control key; the microphone picker; a practice area; and a history list of three recent dictations with copy and delete buttons." width="720">
+    <img src="docs/images/within-dictation-light.png" alt="Within's Home page in paper and cobalt: a sidebar with Home, History, Notes, Settings and Help; a one-line summary of the shortcut, microphone and cleanup; the latest dictation with where it went and a Copy button; its original transcription; and today's most recent dictations with copy and delete buttons." width="720">
   </picture>
-  <br><sub>The Dictation page with optional seven-day history turned on.</sub>
+  <br><sub>Home after a cleaned-up dictation, with optional seven-day history turned on.</sub>
 </p>
 
 **Engineering preview.** Release downloads from build 18 on are signed with Developer ID and notarized by Apple. Build 20 adds in-app update installation. Testing across apps, accessibility, and older Macs and macOS versions is still in progress; see [validation](docs/VALIDATION.md).
@@ -27,9 +27,9 @@
 ## What it does
 
 - **Dictation.** Click into a supported editable field in another app and use your shortcut. Within transcribes your speech with a local Parakeet model and replaces the field's selection with the words. If focus moves away or insertion is uncertain, Within keeps the words for review: return and insert them when focus moved, or copy or discard them.
-- **Clean up my words, if you want it.** Off until you turn it on in Settings → General. It removes "um" and "uh", stuttered words ("I I think") and words you clearly take back ("a table for 2, actually 3 people", a sentence followed by "Scratch that,"), on your Mac by fixed rules, with no AI model. It only deletes; it never rewrites or adds words, and leaves a sentence alone when a correction isn't clear. The original transcription stays available: **Copy original transcription** on the Dictation page for 5 minutes after inserting, or **Use original transcription** on the review page and in Practice.
+- **Clean up my words, if you want it.** Off until you turn it on in Settings → General. It removes "um" and "uh", stuttered words ("I I think") and words you clearly take back ("a table for 2, actually 3 people", a sentence followed by "Scratch that,"), on your Mac by fixed rules, with no AI model. It only deletes; it never rewrites or adds words, and leaves a sentence alone when a correction isn't clear. The original transcription stays available: **Copy original transcription** on Home for 5 minutes after inserting, or **Use original transcription** on the review page and in Practice.
 - **Notes.** Type or talk into a page. Spoken words appear in batches, often several seconds behind your speech. Within saves notes as files on this Mac, where Time Machine can back them up. It never writes audio files.
-- **History, if you want it.** Off until you choose it in setup, on the Dictation page or in Settings. Then you pick how long dictations are kept: 24 hours, 7 days, 30 days or until you delete them. History stays on this Mac and out of Time Machine backups.
+- **History, if you want it.** Off until you choose it in setup, on Home or the History page, or in Settings. Then you pick how long dictations are kept: 24 hours, 7 days, 30 days or until you delete them. History stays on this Mac and out of Time Machine backups.
 - **Quiet media, if you want it.** Mutes your Mac's sound while you dictate, for example over music or a video. Within skips muting when it detects a call using the microphone as dictation starts.
 
 ## Privacy
@@ -69,12 +69,12 @@ Don't see **Open Anyway**? Double-click Within again, then go straight back to P
 
 ## Using Within
 
-Within's window has a sidebar with **Dictation**, **Notes** and **Help**. **Settings** opens in its own window from the sidebar or with **Command-comma**. Within also appears in the Dock, the Command-Tab switcher and the menu bar.
+Within's window has a sidebar with **Home**, **History**, **Notes** and **Help**. **Home** shows what needs you: words waiting for review, your latest dictation (kept in memory for 5 minutes, with **Copy**) and today's last few dictations. **History** has its own page with search and filters for inserted, copied and kept-for-review dictations, by app; it explains how to turn History on when it's off. **Settings** opens in its own window from the sidebar or with **Command-comma**. Within also appears in the Dock, the Command-Tab switcher and the menu bar.
 
 - **Dictate into another app.** Click into a text field, then hold Control–Shift–Space (the default), speak and release. A small recording pill shows while you speak, then briefly says what happened: inserted, waiting for review, or no speech heard. It doesn't take focus from the app you're typing in. **Escape** cancels the dictation and discards it. A dictation can last up to five minutes.
-- **Choose how the shortcut works.** Choose **Change…** on the Dictation page, in setup or in Settings to record another combination or a single key: Left or Right Control, Right Option or Right Command. **Hold to talk** records while you hold the shortcut. **Press to start / stop** starts with one press and finishes with the next. Single keys need Accessibility access to work in other apps.
-- **Practice first.** On the Dictation page, expand **Try dictation here** for a temporary practice field. Practice text stays until you clear it or quit.
-- **If words don't arrive.** When insertion is uncertain, Within keeps the words in its window. If focus moved before the words were inserted, choose **Return to … and Insert**. If the app may already have received them, check the field first to avoid duplicate text, then choose **Copy** or **Discard…**. To put your newest dictation into another field, click into it and choose **Insert Last Dictation** in the menu bar, or turn on its ⌃⌘V shortcut in Settings → General. It types the words and never uses the clipboard. If words are waiting for review, it uses those; otherwise Within keeps your newest dictation for 5 minutes for this.
+- **Choose how the shortcut works.** Choose **Change…** in setup or in Settings → General to record another combination or a single key: Left or Right Control, Right Option or Right Command. **Hold to talk** records while you hold the shortcut. **Press to start / stop** starts with one press and finishes with the next. Single keys need Accessibility access to work in other apps.
+- **Practice first.** At the bottom of Home, expand **Try dictation here** for a temporary practice field. Practice text stays until you clear it or quit.
+- **If words don't arrive.** When insertion is uncertain, Within keeps the words in its window, and Home shows them at the top until you deal with them. If focus moved before the words were inserted, choose **Insert into …** on Home or **Return to … and Insert** on the review page. If the app may already have received them, check the field first to avoid duplicate text, then choose **Copy** or **Discard…**. To put your newest dictation into another field, click into it and choose **Insert Last Dictation** in the menu bar, or turn on its ⌃⌘V shortcut in Settings → General. It types the words and never uses the clipboard. If words are waiting for review, it uses those; otherwise Within keeps your newest dictation for 5 minutes for this.
 - **Close or quit.** Closing the window keeps your shortcut and the menu bar item working. **Quit Within** exits and asks before discarding an active or pending dictation.
 
 Compatibility paste, in Settings → Privacy, is an experimental fallback for fields that don't accept direct insertion. It briefly uses the clipboard and is off by default.

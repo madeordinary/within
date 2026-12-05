@@ -31,7 +31,7 @@ struct NotesView: View {
                     Image(systemName: "magnifyingglass").foregroundStyle(Palette.secondary).accessibilityHidden(true)
                     TextField("Search notes", text: $query).textFieldStyle(.plain).accessibilityLabel("Search notes")
                 }.font(.system(size: 12)).padding(.horizontal, 10).padding(.vertical, 6)
-                    .background(Palette.canvas.opacity(0.75), in: Capsule())
+                    .withinCapsuleWell()
             }
             ScrollView {
                 VStack(spacing: 2) {
@@ -151,6 +151,6 @@ struct NoteEditor: View {
             if !model.notesMessage.isEmpty, model.notesMessage != AppModel.noteSaveFailure {
                 Text(model.notesMessage).font(.system(size: 11)).foregroundStyle(Palette.warning)
             }
-        }.padding(14).background(Palette.canvas.opacity(0.75), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }.padding(14).withinWell()
     }
 }

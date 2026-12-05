@@ -13,8 +13,8 @@ func color(_ hex: Int) -> NSColor {
     NSColor(srgbRed: CGFloat((hex >> 16) & 255) / 255, green: CGFloat((hex >> 8) & 255) / 255, blue: CGFloat(hex & 255) / 255, alpha: 1)
 }
 // The app's light palette (Palette in DesignSystem.swift).
-let canvas = color(0xF5F4F0), surface = color(0xFFFFFF), line = color(0xDDDBD6)
-let accent = color(0x00624C), text = color(0x1D1D1F), secondary = color(0x6E6E73)
+let canvas = color(0xFAF8F3), surface = color(0xFFFFFF), line = color(0xE3DFD6)
+let accent = color(0x2346D8), text = color(0x1A1A1A), secondary = color(0x5C5A55)
 
 func serif(_ size: CGFloat) -> NSFont {
     let base = NSFont.systemFont(ofSize: size)

@@ -77,7 +77,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var liveConfirmed = ""
     @Published private(set) var liveVolatile = ""
     @Published private(set) var notesMessage = ""
-    /// A 7-day history saved by an earlier setup that may not have been a choice; asked once on the Dictation page.
+    /// A 7-day history saved by an earlier setup that may not have been a choice; asked once on Home and the History page.
     @Published private(set) var historyNeedsReconfirmation = false
     /// Notes whose latest write failed. The words stay in memory until a save succeeds.
     @Published private(set) var unsavedNoteIDs: Set<UUID> = []
@@ -260,6 +260,7 @@ final class AppModel: ObservableObject {
     private var boundaryPause: (reason: MeetingStretchEnd, starting: Bool)?
     private var recoveryActionEpoch = 0
     private var observers: [NSObjectProtocol] = []
+    private var clockObserver: NSObjectProtocol?
     private var memoryPressure: DispatchSourceMemoryPressure?
     private var pasteChosenForSession = false
     private var fromHoldShortcut = false
@@ -278,6 +279,8 @@ final class AppModel: ObservableObject {
     var showMain: (() -> Void)?
     var showSettings: (() -> Void)?
     var showAudioSettings: (() -> Void)?
+    /// Settings → General, where the shortcut and its gesture live.
+    var showGeneralSettings: (() -> Void)?
     var showModelSettings: (() -> Void)?
     var showHistorySettings: (() -> Void)?
     var showDictionarySettings: (() -> Void)?
@@ -972,7 +975,7 @@ final class AppModel: ObservableObject {
             announce(result.changed ? "Dictation inserted. \(Self.changeSummary(result.changes))." : "Dictation inserted")
             recordHistory(text, practice: isPracticeSession, app: app, outcome: .inserted, dictation: id)
             if result.changed { keepLastDictationChange(original: result.original, changes: result.changes, sessionID: id) }
-            if !isPracticeSession { setRecentDictation(text, sessionID: id); flashOutcome(.inserted) }
+            if !isPracticeSession { setRecentDictation(text, sessionID: id, app: app, outcome: .inserted); flashOutcome(.inserted) }
             return .inserted
         } else {
             lastInsertion = nil
@@ -1035,7 +1038,7 @@ final class AppModel: ObservableObject {
                 clearResolved(); message = "Inserted into the original field."; announce(message)
                 resolveHistory(id, to: .inserted, text: words, app: target.capturedAppName, practice: isPracticeSession)
                 if let original { keepLastDictationChange(original: original, changes: changes, sessionID: id) }
-                if !isPracticeSession { setRecentDictation(words, sessionID: id) }
+                if !isPracticeSession { setRecentDictation(words, sessionID: id, app: target.capturedAppName, outcome: .inserted) }
                 flashOutcome(.inserted)
             }
             else {
@@ -1053,7 +1056,7 @@ final class AppModel: ObservableObject {
             resolveHistory(id, to: .copied, text: words, app: app, practice: isPracticeSession)
             if !isPracticeSession {
                 if let original { keepLastDictationChange(original: original, changes: changes, sessionID: id) }
-                setRecentDictation(words, sessionID: id)
+                setRecentDictation(words, sessionID: id, app: app, outcome: .copied)
             }
         }
         else { recoveryDetail = "Copy failed. Your words are still here." }
@@ -1129,7 +1132,7 @@ final class AppModel: ObservableObject {
         resolveHistory(held.sessionID, to: .copied, text: held.text, app: held.appName, practice: held.practice)
         // Insert Last Dictation keeps any newer dictation; these words are older than one started after they moved here.
         if !held.practice, recentDictation.map({ $0.isExpired(at: Date()) }) ?? true || (recentDictatedAt ?? .distantFuture) < held.date {
-            setRecentDictation(held.text, sessionID: held.sessionID, dictatedAt: held.date)
+            setRecentDictation(held.text, sessionID: held.sessionID, dictatedAt: held.date, app: held.appName, outcome: .copied)
         }
         // A newer dictation's original stays: these words are older than any change kept after they moved here.
         if !held.practice, let original = held.original, (lastDictationChange?.time ?? .distantPast) <= held.date {
@@ -1300,7 +1303,9 @@ final class AppModel: ObservableObject {
 
     /// The newest dictation's words, in memory only, for five minutes. Never saved; gone on lock, sleep and quit, and
     /// while newer words wait for review (those are what Insert Last Dictation uses then).
-    private(set) var recentDictation: RecentDictation?
+    @Published private(set) var recentDictation: RecentDictation?
+    /// Counts locks, sleeps and user switches, so Home can close a question it opened about words now hidden.
+    @Published private(set) var boundaryCount = 0
     private var recentDictationExpiry: Task<Void, Never>?
     @Published private(set) var insertingLast = false
     /// A lock or sleep during an insert stops a checked write from finishing.
@@ -1315,9 +1320,11 @@ final class AppModel: ObservableObject {
     private weak var insertLastTarget: AccessibilityTarget?
 
     /// `dictatedAt` orders dictations: Earlier words carry when they were set aside, anything else is newer than them.
-    func setRecentDictation(_ text: String, sessionID: UUID, dictatedAt: Date = Date()) {
+    /// `app` and `outcome` say where the words went, for Home's Latest card; never anything from the field.
+    func setRecentDictation(_ text: String, sessionID: UUID, dictatedAt: Date = Date(), app: String? = nil, outcome: HistoryOutcome? = nil) {
         recentDictationExpiry?.cancel(); recentDictationExpiry = nil
-        recentDictation = RecentDictation(text: text, sessionID: sessionID)
+        recentDictation = RecentDictation(text: text, sessionID: sessionID, app: app, outcome: outcome,
+                                          keptInHistory: outcome != nil && historyRetention?.keepsHistory == true)
         recentDictatedAt = recentDictation == nil ? nil : dictatedAt
         if recentDictation != nil {
             recentDictationExpiry = Task { [weak self] in
@@ -1345,6 +1352,20 @@ final class AppModel: ObservableObject {
         return phase == .ready && recentDictation.map { !$0.isExpired(at: Date()) } == true
     }
     static let insertLastUnavailable = "No recent dictation to insert. Within keeps the last one for 5 minutes."
+
+    /// Home's Copy on the Latest card: the clipboard only when chosen. History, if on, already has these words.
+    func copyRecentDictation(pasteboard: NSPasteboard = .general) {
+        guard let recent = recentDictation, !recent.isExpired(at: Date()) else {
+            clearRecentDictation(); message = "Your last dictation is no longer kept."; announce(message); notify(); return
+        }
+        pasteboard.clearContents()
+        if pasteboard.setString(recent.text, forType: .string) {
+            message = "Copied. Your clipboard may sync through macOS."; announce("Copied to clipboard")
+        } else { message = "Copy failed. Your last dictation is still here."; announce(message) }
+        notify()
+    }
+    /// The chosen microphone's name for Home's one-line summary, as the picker names it.
+    var microphoneName: String { selectedInputName == "System default" ? "System default microphone" : selectedInputName }
 
     /// Writes the newest dictation into the field in front, through Accessibility as a dictation would, never the
     /// clipboard. Words waiting for review are resolved as inserted once the write is confirmed.
@@ -1412,7 +1433,7 @@ final class AppModel: ObservableObject {
                     if historyKept {
                         resolveHistory(id, to: .inserted, text: words, app: target.capturedAppName, practice: false)
                         if let original { keepLastDictationChange(original: original, changes: changes, sessionID: id) }
-                        setRecentDictation(words, sessionID: id)
+                        setRecentDictation(words, sessionID: id, app: target.capturedAppName, outcome: .inserted)
                     }
                 }
                 message = "Inserted into \(app)."; announce("Last dictation inserted"); flashOutcome(.inserted)
@@ -1624,7 +1645,7 @@ final class AppModel: ObservableObject {
         }
         replaceDictionary(with: .missing); dictionaryHasSetAside = true; dictionaryMessage = ""
     }
-    /// The Dictation space's line while the dictionary can't do what the user set up. Counts only, never words.
+    /// Home's line while the dictionary can't do what the user set up. Counts only, never words.
     var dictionaryAttentionLine: String? {
         guard showsPersonalDictionary else { return nil }
         guard canEditDictionary else { return "Your dictionary couldn’t be read, so your spellings aren’t applied." }
@@ -2560,8 +2581,8 @@ final class AppModel: ObservableObject {
         if !previewMode { UserDefaults.standard.set(true, forKey: "historyChoiceConfirmed") }
     }
     /// Setup shows History as Off until a period is picked. Finishing it records that Off when nothing was ever chosen,
-    /// so the Dictation page doesn't ask again. A history file an earlier install left behind is never removed this way:
-    /// the Dictation page asks about it instead.
+    /// so Home doesn't ask again. A history file an earlier install left behind is never removed this way:
+    /// Home asks about it instead.
     func recordHistoryOffIfUnchosen() {
         guard historyRetention == nil, historyStore.map({ $0.fileExists == false }) ?? true else { return }
         historyRetention = .off
@@ -2715,6 +2736,13 @@ final class AppModel: ObservableObject {
                 _ = self.finishMeetingForQuit()
             }
         })
+        // A clock change can expire the latest dictation before its timer does; Home stops showing it at once.
+        clockObserver = NotificationCenter.default.addObserver(forName: .NSSystemClockDidChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.recentDictation?.isExpired(at: Date()) == true else { return }
+                self.clearRecentDictation()
+            }
+        }
         // The name of the unlock notification is UNVERIFIED; wake and becoming active again also announce.
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(screenUnlocked), name: NSNotification.Name("com.apple.screenIsUnlocked"), object: nil)
         observers.append(workspace.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
@@ -2766,6 +2794,8 @@ final class AppModel: ObservableObject {
         announceBoundaryPause()
     }
     func cancelForBoundary(_ reason: MeetingStretchEnd = .lockOrSleep) {
+        // An open question on Home (Discard…) closes, as it did when review was only its own page.
+        boundaryCount &+= 1
         clearLastDictationChange(); lastInsertion = nil; heldMessage = ""
         clearRecentDictation(); insertLastEpoch &+= 1; clearPillOutcome()
         // First, before a note or meeting returns early: earlier words stay, out of sight, like pending words.
@@ -2966,10 +2996,11 @@ final class AppModel: ObservableObject {
                 liveVolatile = "and ask Sam if the"
             }
         }
-        if state == "history" || state == "history-empty" || state == "history-confirm" { historyRetention = .week }
+        let homeWithHistory = state == "home-latest" || state == "home-review"
+        if state == "history" || state == "history-empty" || state == "history-confirm" || homeWithHistory { historyRetention = .week }
         if state == "history-confirm" { historyNeedsReconfirmation = true }
         if state == "history-off" { historyRetention = .off }
-        if state == "history" || state == "history-confirm" {
+        if state == "history" || state == "history-confirm" || homeWithHistory {
             // Synthetic sample text only; previews never read the history file.
             let now = Date()
             let samples: [(String, TimeInterval)] = [
@@ -3030,7 +3061,7 @@ final class AppModel: ObservableObject {
                                    showingOriginal: false, changes: [], sessionID: UUID(), appName: "Slack", caution: nil, practice: false,
                                    date: Date(timeIntervalSince1970: 1_796_303_400))]
         }
-        if state == "recovery" || state == "practice-recovery" || state == "recovery-dictionary" || state == "recovery-earlier" || state == "recovery-cleanup" {
+        if state == "recovery" || state == "practice-recovery" || state == "recovery-dictionary" || state == "recovery-earlier" || state == "recovery-cleanup" || state == "home-review" {
             isPracticeSession = state == "practice-recovery"
             let words = state == "recovery-dictionary" ? "I moved the ticket to gira and asked shivon to review it."
                 : state == "recovery-cleanup" ? Self.previewCleanupWords
@@ -3039,11 +3070,22 @@ final class AppModel: ObservableObject {
             let id = session.begin()!; _ = session.recover(DictionaryResult.finished(words, cleanup: cleanupEnabled, matcher: dictionaryMatcher), id: id)
             recoveryReason = .focusChanged; recoveryDetail = RecoveryReason.focusChanged.explanation
             if state == "recovery-earlier" { recoveryAppName = "Notes" }
+            if state == "home-review" { recoveryAppName = "Slack" }
         } else if state == "recording" || state == "dictionary-recording" || state.hasPrefix("recording-") {
             let id = session.begin()!; _ = session.recording(id); elapsed = 12; level = 0.45; audioFlowing = true
             // The pill's warning once Within knows it won't type into the app in front.
             initialBlock = ["recording-no-field": .noTextField, "recording-no-access": .permissionRequired,
                             "recording-cant-type": .unknownSafety][state]
+        }
+        if state == "home-latest" {
+            // Home after a cleaned-up insertion: the Latest card, its original transcription and today's History.
+            insertLastShortcutEnabled = true; insertLastShortcutActive = true; cleanupEnabled = true
+            let result = DictionaryResult.finished(Self.previewCleanupWords, cleanup: true, matcher: dictionaryMatcher)
+            message = Self.insertedMessage(changes: result.changes)
+            let id = UUID()
+            setRecentDictation(result.text, sessionID: id, app: "Notes", outcome: .inserted)
+            history.insert(HistoryEntry(date: Date(), text: result.text, app: "Notes", outcome: .inserted), at: 0)
+            setLastDictationChange(LastDictationChange(sessionID: id, original: result.original, changes: result.changes, time: Date()))
         }
         // The pill's result for a moment after a dictation; no timer, so the render holds still.
         if let outcome = ["pill-inserted": PillOutcome.inserted, "pill-review": .review, "pill-no-speech": .noSpeech, "pill-failed": .failed][state] {

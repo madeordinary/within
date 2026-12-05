@@ -31,7 +31,7 @@ func renderPreviews(to directory: URL) throws {
         return AppWindowView(model: model, navigation: navigation, togglePractice: { _ in })
     }
     for state in ["setup", "ready", "model-error", "missing-input", "permission", "recovery", "recovery-earlier", "earlier-words", "recording",
-                  "recording-no-field", "recording-no-access", "recording-cant-type", "pill-inserted", "pill-review", "pill-no-speech", "pill-failed", "settings-general-insert-last", "practice", "practice-empty", "practice-empty-toggle", "history", "history-confirm", "history-empty", "history-off", "notes", "notes-not-saved", "note-recording", "notes-empty", "update-available",
+                  "recording-no-field", "recording-no-access", "recording-cant-type", "pill-inserted", "pill-review", "pill-no-speech", "pill-failed", "settings-general-insert-last", "practice", "practice-empty", "practice-empty-toggle", "history", "history-confirm", "history-empty", "history-off", "home-latest", "home-review", "notes", "notes-not-saved", "note-recording", "notes-empty", "update-available",
                   "recovery-dictionary", "inserted-dictionary", "practice-dictionary", "recovery-cleanup", "inserted-cleanup", "practice-cleanup", "settings-general-cleanup",
                   "dictionary", "dictionary-empty", "dictionary-unreadable", "dictionary-recording", "dictation-dictionary-unreadable",
                   "home-meeting-recording", "home-meeting-paused", "home-meeting-refused", "home-meeting-finishing", "notes-meeting",
@@ -50,7 +50,7 @@ func renderPreviews(to directory: URL) throws {
                   "meeting-capsule-increase-contrast", "meeting-capsule-reduce-motion", "meeting-capsule-resume-blocked"] {
         let model = AppModel(manifest: manifest, base: directory.appendingPathComponent("unused"), preview: true)
         model.configurePreview(state)
-        if state == "practice-empty" || state == "history" {
+        if state == "practice-empty" || state == "history" || state == "home-latest" {
             model.mode = .hold
             _ = model.chooseShortcut(DictationShortcut(keyCode: 59, modifiers: 0, keyLabel: "Left Control"))
         }
@@ -74,6 +74,7 @@ func renderPreviews(to directory: URL) throws {
                 try render(name, view: SettingsWindowView(model: model), size: settingsSize, dark: dark)
             case "practice", "practice-empty", "practice-empty-toggle", "practice-dictionary", "practice-cleanup": try render(name, view: shell(model, .home, practice: true), size: NSSize(width: 900, height: 900), dark: dark)
             case "notes", "notes-not-saved", "note-recording", "notes-empty", "notes-meeting": try render(name, view: shell(model, .notes), size: shellSize, dark: dark)
+            case "history", "history-confirm", "history-empty", "history-off": try render(name, view: shell(model, .history), size: shellSize, dark: dark)
             case "settings-privacy-saved-meetings", "settings-privacy-saved-meetings-days30", "settings-privacy-meetings-unlistable", "settings-privacy-saved-meetings-backups",
                  "settings-privacy-saved-meetings-backups-off", "settings-privacy-saved-meetings-backup-failed":
                 // The developer preview's saved meetings while the space is hidden: the only meeting line in Settings.
@@ -121,6 +122,11 @@ func renderPreviews(to directory: URL) throws {
                 }
             default: try render(name, view: shell(model, .home), size: shellSize, dark: dark)
             }
+            // Home's review actions and History's filters at the smallest window, where they wrap instead of squeezing.
+            if state == "home-review" || state == "history" {
+                try render("within-\(state)-720\(dark ? "-dark" : "")", view: shell(model, state == "history" ? .history : .home),
+                           size: NSSize(width: 720, height: 560), dark: dark)
+            }
             if state == "update-available" {
                 model.settingsSection = "About"
                 try render("within-settings-about-update\(dark ? "-dark" : "")", view: SettingsWindowView(model: model), size: NSSize(width: 680, height: 900), dark: dark)
@@ -137,7 +143,7 @@ func renderPreviews(to directory: URL) throws {
                     phrases: ["gira", "shivon", "gira", "-jira", "ji/ra", "the jira ticket tracker for our team", "jira!", "jira_cloud", "cube cuddle", "jeera"],
                     showingIssues: true), size: editorSize, dark: dark)
                 try render("within-dictionary-try\(suffix)", view: DictionaryTryField(model: model, text: "Ask shivon to file the gira ticket.").padding(24)
-                    .frame(width: 640, height: 190, alignment: .top).background(Palette.surface),
+                    .frame(width: 640, height: 190, alignment: .top).background(Palette.canvas),
                     size: NSSize(width: 640, height: 190), dark: dark)
             }
             if state == "dictionary-empty" {

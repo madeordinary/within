@@ -111,7 +111,7 @@ struct DictionaryPage: View {
                     TextField("Search", text: $query).textFieldStyle(.plain).accessibilityLabel("Search dictionary")
                         .focused($focus, equals: .search).accessibilityFocused($voiceOverFocus, equals: .search)
                 }.font(.system(size: 12)).padding(.horizontal, 10).padding(.vertical, 6).frame(width: 180)
-                    .background(Palette.canvas.opacity(0.75), in: Capsule())
+                    .withinCapsuleWell()
                 Spacer(minLength: 8)
                 if full {
                     Text(Self.fullSentence).font(.system(size: 11)).foregroundStyle(Palette.secondary)

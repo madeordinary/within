@@ -16,7 +16,7 @@ for size in [16, 32, 128, 256, 512] {
         NSGraphicsContext.current = context
         context.cgContext.clear(CGRect(x: 0, y: 0, width: pixels, height: pixels))
         context.cgContext.scaleBy(x: CGFloat(pixels) / 1024, y: CGFloat(pixels) / 1024)
-        NSColor(calibratedRed: 250.0/255, green: 247.0/255, blue: 240.0/255, alpha: 1).setFill()
+        NSColor(srgbRed: 250.0/255, green: 248.0/255, blue: 243.0/255, alpha: 1).setFill()
         NSBezierPath(roundedRect: NSRect(x: 64, y: 64, width: 896, height: 896), xRadius: 192, yRadius: 192).fill()
         mark.draw(in: NSRect(x: 144, y: 144, width: 736, height: 736))
         NSGraphicsContext.restoreGraphicsState()

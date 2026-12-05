@@ -45,6 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             model.showMain = { [weak self] in self?.showMainWindow() }
             model.showSettings = { [weak self] in self?.showSettingsWindow() }
             model.showAudioSettings = { [weak self] in self?.showSettingsWindow(section: "Audio") }
+            model.showGeneralSettings = { [weak self] in self?.showSettingsWindow(section: "General") }
             model.showModelSettings = { [weak self] in self?.showSettingsWindow(section: "Model") }
             model.showHistorySettings = { [weak self] in self?.showSettingsWindow(section: "History") }
             model.showDictionarySettings = { [weak self] in self?.showSettingsWindow(section: "Dictionary") }
@@ -472,6 +473,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     static func windowTitle(_ page: AppPage) -> String {
         switch page {
         case .home: return "Within"
+        case .history: return "History · Within"
         case .notes: return "Notes · Within"
         case .meetings: return "Meetings · Within"
         case .help: return "Help · Within"

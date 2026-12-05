@@ -133,4 +133,28 @@ final class DictationHistoryTests: XCTestCase {
         XCTAssertEqual(HistoryPolicy.matching(entries, query: "slack").map(\.text), ["Lunch at noon."])
         XCTAssertEqual(HistoryPolicy.matching(entries, query: "ship").map(\.text), ["Ship it."])
     }
+
+    func testFiltersByOutcomeAndApp() {
+        let now = Date()
+        let entries = [HistoryEntry(date: now, text: "Lunch at noon.", app: "Slack", outcome: .inserted),
+                       HistoryEntry(date: now, text: "Ship it.", app: "Claude", outcome: .copied),
+                       HistoryEntry(date: now, text: "Standup moved.", app: "Slack", outcome: .review),
+                       HistoryEntry(date: now, text: "Old words.")]
+        XCTAssertEqual(HistoryPolicy.matching(entries, query: "").count, 4)
+        XCTAssertEqual(HistoryPolicy.matching(entries, query: "", outcome: .inserted).map(\.text), ["Lunch at noon."])
+        XCTAssertEqual(HistoryPolicy.matching(entries, query: "", app: "Slack").map(\.text), ["Lunch at noon.", "Standup moved."])
+        XCTAssertEqual(HistoryPolicy.matching(entries, query: "", outcome: .review, app: "Slack").map(\.text), ["Standup moved."])
+        XCTAssertEqual(HistoryPolicy.matching(entries, query: "lunch", outcome: .copied).count, 0)
+        // Words from before build 25 have no app or outcome, so any filter leaves them out.
+        XCTAssertFalse(HistoryPolicy.matching(entries, query: "old", outcome: .inserted).contains { $0.text == "Old words." })
+        XCTAssertEqual(HistoryPolicy.apps(in: entries), ["Slack", "Claude"])
+    }
+
+    func testPlaceLabelsMatchEverywhere() {
+        XCTAssertEqual(HistoryOutcome.inserted.label(app: "Notes"), "Inserted into Notes")
+        XCTAssertEqual(HistoryOutcome.copied.label(app: nil), "Copied")
+        XCTAssertEqual(HistoryEntry(date: Date(), text: "x", app: "Mail", outcome: .copied).placeLabel, "Copied · meant for Mail")
+        XCTAssertEqual(RecentDictation(text: "x", sessionID: UUID(), app: " Mail ", outcome: .copied)?.placeLabel, "Copied · meant for Mail")
+        XCTAssertNil(RecentDictation(text: "x", sessionID: UUID())?.placeLabel)
+    }
 }

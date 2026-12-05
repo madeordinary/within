@@ -34,6 +34,15 @@ public enum HistoryOutcome: String, Codable, Sendable {
     case copied
     /// Waiting for review: saved as soon as it went there, so it outlives a quit. Copy or Return updates it; Discard removes it.
     case review
+
+    /// Where the words went, as History, Home and the menu show it: "Inserted into Slack", "Copied · meant for Mail".
+    public func label(app: String?) -> String {
+        switch self {
+        case .inserted: return app.map { "Inserted into \($0)" } ?? "Inserted"
+        case .copied: return app.map { "Copied · meant for \($0)" } ?? "Copied"
+        case .review: return app.map { "Kept for review · \($0)" } ?? "Kept for review"
+        }
+    }
 }
 
 /// Dictated text, its time, the name of the app it was meant for and what happened. No audio, window title or field
@@ -55,14 +64,7 @@ public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
     }
 
     /// Where the words went, as History shows it beside the time.
-    public var placeLabel: String? {
-        switch outcome {
-        case .inserted?: return app.map { "Inserted into \($0)" } ?? "Inserted"
-        case .copied?: return app.map { "Copied · meant for \($0)" } ?? "Copied"
-        case .review?: return app.map { "Kept for review · \($0)" } ?? "Kept for review"
-        case nil: return nil
-        }
-    }
+    public var placeLabel: String? { outcome?.label(app: app) }
 }
 
 public enum HistoryPolicy {
@@ -110,13 +112,22 @@ public enum HistoryPolicy {
         entries.filter { !($0.dictation == dictation && $0.outcome == .review) }
     }
 
-    /// Searches the words and the app's name.
-    public static func matching(_ entries: [HistoryEntry], query: String) -> [HistoryEntry] {
+    /// Searches the words and the app's name. A chosen outcome or app narrows the list further; entries from before
+    /// build 25 have neither, so they show only while both are unset.
+    public static func matching(_ entries: [HistoryEntry], query: String, outcome: HistoryOutcome? = nil, app: String? = nil) -> [HistoryEntry] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !needle.isEmpty else { return entries }
-        return entries.filter {
-            $0.text.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]) != nil
-                || $0.app?.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+        return entries.filter { entry in
+            if let outcome, entry.outcome != outcome { return false }
+            if let app, entry.app != app { return false }
+            guard !needle.isEmpty else { return true }
+            return entry.text.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+                || entry.app?.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]) != nil
         }
+    }
+
+    /// The apps History can be narrowed to, most used first, then by name.
+    public static func apps(in entries: [HistoryEntry]) -> [String] {
+        let counts = Dictionary(entries.compactMap(\.app).map { ($0, 1) }, uniquingKeysWith: +)
+        return counts.keys.sorted { counts[$0]! != counts[$1]! ? counts[$0]! > counts[$1]! : $0.localizedStandardCompare($1) == .orderedAscending }
     }
 }

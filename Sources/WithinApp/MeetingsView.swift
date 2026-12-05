@@ -96,7 +96,7 @@ struct MeetingLibraryView: View {
             TextField("Search meetings", text: $query).textFieldStyle(.plain).accessibilityLabel("Search meetings")
                 .focused($focus, equals: .search)
         }.font(.system(size: 12)).padding(.horizontal, 10).padding(.vertical, 6)
-            .background(Palette.canvas.opacity(0.75), in: Capsule())
+            .withinCapsuleWell()
     }
 
     private var actions: some View {
@@ -628,7 +628,7 @@ struct MeetingScreen: View {
                     .font(.system(size: 14)).lineSpacing(3).scrollContentBackground(.hidden).padding(12)
                     .focused($focus, equals: .notes)
                     .accessibilityLabel("My notes").accessibilityHint(meeting.notes.isEmpty ? "Only you write here. Saved on this Mac as you type." : "")
-            }.background(Palette.canvas.opacity(0.75), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }.withinWell(cornerRadius: 12)
         }.padding(.leading, 16).padding(.trailing, 28).padding(.vertical, 12)
     }
 
@@ -733,7 +733,8 @@ private struct MeetingSourceChip: View {
         }.font(.system(size: 11, weight: .medium))
             .foregroundStyle(state == .lost || state == .quiet ? Palette.warning : state == .live ? Palette.accent : Palette.secondary)
             .padding(.horizontal, 9).padding(.vertical, 4)
-            .background(state == .live ? Palette.tint : Palette.canvas.opacity(0.75), in: Capsule())
+            .background(state == .live ? Palette.tint : Palette.surface, in: Capsule())
+            .overlay(Capsule().strokeBorder(state == .live ? .clear : Palette.line))
             // Static text, so the state is exposed as its value; an element with no role drops it.
             .accessibilityElement(children: .ignore).accessibilityAddTraits(.isStaticText)
             .accessibilityLabel("\(who), \(name)").accessibilityValue(word)
