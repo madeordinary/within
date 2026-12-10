@@ -301,4 +301,17 @@ final class InsertionTrialTests: XCTestCase {
         // Claude's verified message box is typed into, never pasted.
         XCTAssertFalse(PasteFallback.pastesIntoField(canReplaceSelection: true, checksWrites: true, typesInstead: true))
     }
+
+    func testAPasteWithNoCheckedFieldNeverGoesIntoAProtectedOrUncheckedTextField() {
+        // Nothing focused, or an element with no text, has nothing to protect.
+        XCTAssertNil(PasteFallback.blockForFocus(role: nil, secure: nil))
+        XCTAssertNil(PasteFallback.blockForFocus(role: "AXWebArea", secure: nil))
+        XCTAssertNil(PasteFallback.blockForFocus(role: "AXGroup", secure: nil))
+        // A text field must be known not to be protected.
+        for role in ["AXTextField", "AXTextArea", "AXComboBox"] {
+            XCTAssertNil(PasteFallback.blockForFocus(role: role, secure: false))
+            XCTAssertEqual(PasteFallback.blockForFocus(role: role, secure: true), .secureField)
+            XCTAssertEqual(PasteFallback.blockForFocus(role: role, secure: nil), .unknownSafety)
+        }
+    }
 }

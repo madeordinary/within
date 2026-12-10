@@ -35,7 +35,7 @@ public enum HistoryOutcome: String, Codable, Sendable {
     /// Waiting for review: saved as soon as it went there, so it outlives a quit. Copy or Return updates it; Discard removes it.
     case review
     /// Pasted into the app it was meant for, with the paste fallback on, where Within couldn't see the words arrive.
-    /// A paste the field confirmed is `inserted`. Builds before 30 can't read an entry with this outcome.
+    /// A paste the field confirmed is `inserted`. Stored so builds before 30 read it as an entry with no outcome.
     case pasted
 
     /// Where the words went, as History, Home and the menu show it: "Inserted into Slack", "Copied · meant for Mail".
@@ -69,6 +69,34 @@ public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
 
     /// Where the words went, as History shows it beside the time.
     public var placeLabel: String? { outcome?.label(app: app) }
+
+    private enum CodingKeys: String, CodingKey { case id, date, text, app, outcome, dictation, result }
+
+    /// An outcome this build doesn't know reads as none, so one newer entry never makes the whole file unreadable.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        date = try container.decode(Date.self, forKey: .date)
+        text = try container.decode(String.self, forKey: .text)
+        app = try container.decodeIfPresent(String.self, forKey: .app)
+        var outcome = try container.decodeIfPresent(String.self, forKey: .outcome).flatMap(HistoryOutcome.init(rawValue:))
+        if outcome == nil, try container.decodeIfPresent(String.self, forKey: .result) == HistoryOutcome.pasted.rawValue { outcome = .pasted }
+        self.outcome = outcome
+        dictation = outcome == .review ? try container.decodeIfPresent(UUID.self, forKey: .dictation) : nil
+    }
+
+    /// The same keys as before build 30. A pasted entry is written without `outcome` and with `result`, which builds 25–29
+    /// ignore: they read it as an entry with no outcome rather than refusing the whole file.
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(date, forKey: .date)
+        try container.encode(text, forKey: .text)
+        try container.encodeIfPresent(app, forKey: .app)
+        if outcome == .pasted { try container.encode(HistoryOutcome.pasted.rawValue, forKey: .result) }
+        else { try container.encodeIfPresent(outcome, forKey: .outcome) }
+        try container.encodeIfPresent(dictation, forKey: .dictation)
+    }
 }
 
 public enum HistoryPolicy {

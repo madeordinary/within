@@ -74,6 +74,21 @@ public enum PasteFallback {
     public static func pastesIntoField(canReplaceSelection: Bool, checksWrites: Bool, typesInstead: Bool) -> Bool {
         !canReplaceSelection || (checksWrites && !typesInstead)
     }
+
+    /// Text roles whose protected state Within checks. With no checked field, a focused element in one of these roles
+    /// must be known not to be protected before a paste; any other role has no text to protect.
+    public static let textRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox"]
+
+    /// What stops a paste with no checked field, given the element focused right before it: nil for nothing focused, a role
+    /// with no text, or a text field known not to be protected. `secure` is that field's protected state, nil if unknown.
+    public static func blockForFocus(role: String?, secure: Bool?) -> RecoveryReason? {
+        guard let role, textRoles.contains(role) else { return nil }
+        switch secure {
+        case false?: return nil
+        case true?: return .secureField
+        case nil: return .unknownSafety
+        }
+    }
 }
 
 public enum TrialPhase: Equatable {

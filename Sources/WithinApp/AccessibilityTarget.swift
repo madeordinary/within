@@ -166,6 +166,20 @@ final class AccessibilityTarget {
         return startObserving(pass: AXReadPass(deadline: .now.advanced(by: .milliseconds(250))))
     }
 
+    /// With no checked field: what stops a paste into this app, judged from whatever is focused in it now. Nothing
+    /// focused, or an element with no text role, lets it go; a text field must be known not to be protected. An app
+    /// that doesn't answer in time stops it, since its focused field can't be checked.
+    static func pasteBlockWithoutField(in app: NSRunningApplication) -> RecoveryReason? {
+        let pass = AXReadPass(deadline: .now.advanced(by: .milliseconds(650)))
+        let axApp = AXUIElementCreateApplication(app.processIdentifier)
+        guard let element = pass.element(axApp, kAXFocusedUIElementAttribute) else { return pass.stalled ? .unknownSafety : nil }
+        let role = pass.role(element)
+        guard !pass.stalled else { return .unknownSafety }
+        let secure = role.map(PasteFallback.textRoles.contains) == true ? pass.secureStatus(element) : nil
+        guard !pass.stalled else { return .unknownSafety }
+        return PasteFallback.blockForFocus(role: role, secure: secure)
+    }
+
     /// The app's focused window, readable before an Electron app's web content tree is.
     static func focusedWindow(of app: NSRunningApplication) -> AXUIElement? {
         let element = AXUIElementCreateApplication(app.processIdentifier)

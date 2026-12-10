@@ -6,7 +6,10 @@ import WithinCore
 /// content-free facts (roles, error codes, timings, lengths and selections, never text). With `write`, it types a
 /// fixed marker into that field and records whether the field changed. Run it as the bundle so Accessibility is
 /// Within's and the app in front stays in front:
-/// `open -g -W -n Within.app --args --insertion-probe <delay-seconds> <out.json> [write|type|prompt]`
+/// `open -g -W -n Within.app --args --insertion-probe <delay-seconds> <out.json> [write|type|prompt|paste|paste-undo]`
+/// `paste` runs the paste fallback's decision and paste exactly as dictation would with the setting on, with a fixed
+/// marker; `paste-undo` then presses Command-Z once if the paste went. The report says whether the clipboard's string
+/// and types came back, never what they are.
 @MainActor
 func insertionProbe() async {
     let args = CommandLine.arguments
@@ -16,6 +19,8 @@ func insertionProbe() async {
     let output = URL(fileURLWithPath: args[index + 2])
     let write = args.count > index + 3 && args[index + 3] == "write"
     let typeMode = args.count > index + 3 && args[index + 3] == "type"
+    let pasteMode = args.count > index + 3 && args[index + 3].hasPrefix("paste")
+    let undoPaste = args.count > index + 3 && args[index + 3] == "paste-undo"
     // Without permission, ask macOS to list Within under Accessibility so the owner can switch it on.
     if args.count > index + 3, args[index + 3] == "prompt", !AXIsProcessTrusted() {
         _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
@@ -23,7 +28,7 @@ func insertionProbe() async {
     try? await Task.sleep(for: .seconds(delay))
     let clock = ContinuousClock(), started = clock.now
     func milliseconds() -> Int { Int(started.duration(to: clock.now) / .milliseconds(1)) }
-    var report: [String: Any] = ["probe": "insertion", "trusted": AXIsProcessTrusted(), "write": write, "type": typeMode,
+    var report: [String: Any] = ["probe": "insertion", "trusted": AXIsProcessTrusted(), "write": write, "type": typeMode, "paste": pasteMode,
                                  "os": ProcessInfo.processInfo.operatingSystemVersionString]
     guard let app = NSWorkspace.shared.frontmostApplication else {
         report["error"] = "no_front_app"; try? writeReport(report, to: output); exit(1)
@@ -36,6 +41,8 @@ func insertionProbe() async {
 
     var attempts: [[String: Any]] = []
     var found: (target: AccessibilityTarget, canReplaceSelection: Bool)?
+    // The last reason no field could be used, as dictation would record it.
+    var lastBlock: RecoveryReason?
     // As in delivery: a field found after the first attempt must be in the window that was focused at the start.
     let startWindow = AccessibilityTarget.focusedWindow(of: app)
     while found == nil, milliseconds() < 5000 {
@@ -44,16 +51,18 @@ func insertionProbe() async {
         switch AccessibilityTarget.capture(expected: app, allowUnsupported: true) {
         case .success(let destination): found = destination; attempts.append(["ms": milliseconds(), "result": "found"])
         case .failure(.blocked(let reason)):
+            lastBlock = reason
             var attempt: [String: Any] = ["ms": milliseconds(), "result": reason.rawValue, "focusError": focusError(axApp),
                                           "windowReadable": AccessibilityTarget.focusedWindow(of: app) != nil,
                                           "mayStillBeWaking": ChromiumApps.mayStillBeWaking(app, within: AppModel.chromiumCaptureWindow)]
             if let element = focusedElement(axApp) { attempt.merge(ancestry(element)) { a, _ in a } }
             attempts.append(attempt)
         case .failure(.noFocus):
+            lastBlock = .noTextField
             attempts.append(["ms": milliseconds(), "result": "noFocus", "focusError": focusError(axApp),
                              "windowReadable": AccessibilityTarget.focusedWindow(of: app) != nil,
                              "mayStillBeWaking": ChromiumApps.mayStillBeWaking(app, within: AppModel.chromiumCaptureWindow)])
-        case .failure(.unresponsive): attempts.append(["ms": milliseconds(), "result": "unresponsive"])
+        case .failure(.unresponsive): lastBlock = .noTextField; attempts.append(["ms": milliseconds(), "result": "unresponsive"])
         }
         if found == nil { try? await Task.sleep(for: .milliseconds(100)) }
     }
@@ -97,6 +106,44 @@ func insertionProbe() async {
             report["firstConfirmedMs"] = timeline.first { $0["check"] as? String == "confirmed" }?["ms"] ?? NSNull()
         }
         target.stopObserving()
+    }
+    if pasteMode, report["error"] == nil {
+        // The same decision as a dictation with the paste fallback on.
+        var destination: CompatibilityPaste.Destination?
+        if let found {
+            let pastes = PasteFallback.pastesIntoField(canReplaceSelection: found.canReplaceSelection, checksWrites: found.target.checksWrites,
+                                                       typesInstead: found.target.typesInstead)
+            report["pastesIntoField"] = pastes
+            if pastes { destination = .init(target: found.target) }
+        } else if let lastBlock {
+            report["lastBlock"] = lastBlock.rawValue
+            if PasteFallback.allowsPasteWithoutField(after: lastBlock) { destination = .init(app: app, window: startWindow) }
+        }
+        report["startWindowReadable"] = startWindow != nil
+        if let destination {
+            report["destinationBlock"] = destination.blockReason()?.rawValue ?? NSNull()
+            let board = NSPasteboard.general
+            let typesBefore = board.types ?? [], stringBefore = board.string(forType: .string)
+            let pasteStarted = clock.now
+            switch await CompatibilityPaste.perform(text: "Within probe ", into: destination, stillCurrent: { true }) {
+            case .pasted(_, let confirmed, let memory, let restored):
+                report["outcome"] = "pasted"; report["confirmed"] = confirmed; report["memory"] = memory != nil
+                report["clipboardRestoredReported"] = restored
+                if undoPaste {
+                    try? await Task.sleep(for: .milliseconds(150))
+                    let down = CGEvent(keyboardEventSource: nil, virtualKey: 6, keyDown: true), up = CGEvent(keyboardEventSource: nil, virtualKey: 6, keyDown: false)
+                    down?.flags = .maskCommand; up?.flags = .maskCommand
+                    down?.post(tap: .cghidEventTap); up?.post(tap: .cghidEventTap)
+                    report["undoSent"] = true
+                }
+            case .notSent(let reason): report["outcome"] = "notSent"; report["notSentReason"] = reason
+            }
+            report["pasteMs"] = Int(pasteStarted.duration(to: clock.now) / .milliseconds(1))
+            // Compared in memory only; the report never holds clipboard contents.
+            report["clipboardStringSame"] = board.string(forType: .string) == stringBefore
+            report["clipboardTypesSame"] = (board.types ?? []) == typesBefore
+            if let target = destination.target { report["after"] = describe(target.snapshot() ?? FieldSnapshot()) }
+        } else { report["outcome"] = "noPaste" }
     }
     do { try writeReport(report, to: output); print("Insertion probe written."); exit(0) }
     catch { print("Couldn't write the probe report."); exit(1) }

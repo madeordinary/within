@@ -346,10 +346,11 @@ struct SettingsView: View {
                 if !model.showsMeetingsSpace && (model.savedMeetingCount > 0 || model.meetingsUnlistable) { savedMeetings }
                 VStack(alignment: .leading, spacing: 12) {
                     row("Paste when Within can’t type directly",
-                        detail: "Within types straight into most apps. Where it can’t, such as in ChatGPT, it pastes your words instead and puts back what you had copied. Protected fields never get dictation.") {
+                        detail: "Within types straight into standard Mac apps and Claude’s message box. Elsewhere it pastes your words instead and puts back what you had copied: in apps built on Chrome’s engine, such as ChatGPT, Slack, VS Code and Chrome, in fields that don’t accept typing, and where it can’t find a text field. Protected fields never get dictation.") {
+                        // Words waiting for review don't block it: the review page links here.
                         Toggle("Paste when Within can’t type directly", isOn: Binding(get: { model.compatibilityPaste }, set: { value in
                             if value { pasteDisclosure = true } else { model.compatibilityPaste = false }
-                        })).labelsHidden().toggleStyle(.switch).disabled(model.workerBusy || model.phase != .ready)
+                        })).labelsHidden().toggleStyle(.switch).disabled(model.workerBusy || model.activeCapture != .none || model.insertingLast)
                     }
                     if model.compatibilityPaste {
                         Text("While your words are on the clipboard, for under a second, other apps and clipboard managers can read them. They aren’t sent to your other devices.")
@@ -413,7 +414,7 @@ struct SettingsView: View {
                 Button("Turn on paste") { model.compatibilityPaste = true }
                 Button("Keep it off", role: .cancel) {}
             } message: {
-                Text("In apps Within can’t type into, it will put your words on the clipboard for a moment, press Command-V, then put back what you had copied. While they’re there, other apps and clipboard managers can read them. Within can’t always see the words arrive; then the pill says Pasted rather than Inserted.")
+                Text("In apps built on Chrome’s engine, such as ChatGPT, Slack, VS Code and Chrome, in fields that don’t accept typing, and where Within can’t find a text field, it will put your words on the clipboard for a moment, press Command-V, then put back what you had copied. While they’re there, other apps and clipboard managers can read them. Within can’t always see the words arrive; then the pill says Pasted rather than Inserted.")
             }
     }
     /// When Within uses the clipboard: Copy, and with the paste fallback on, a paste where it can't type.
@@ -524,7 +525,7 @@ struct HelpView: View {
                 help("Start with your cursor", icon: "cursorarrow", text: "Choose an editable field in another app, then use \(model.shortcutLabel). \(model.mode == .hold ? "Hold while speaking and release to finish." : "Press once to start and again to finish.") Escape cancels without transcribing.")
                 help("Try it here first", icon: "waveform", text: "Expand Try dictation here at the bottom of Home. Opening the practice area does not record; choose Start practice or use the shortcut while the area is open and Within is active. Your practice words stay until you clear them or quit.")
                 Button("Try dictation") { model.showPractice?() }.disabled(model.workerBusy)
-                help("When words need review", icon: "text.bubble", text: "If the destination changes, Within can’t type into the app, or insertion is uncertain, Within keeps your words for review. Return rechecks the original field. Copy uses the clipboard only when you choose it. In apps Within can’t type into, such as ChatGPT, turn on Paste when Within can’t type directly in Settings → Privacy and it pastes instead; the pill then says Pasted. Closing recovery keeps pending words in memory; Discard removes them after confirmation.")
+                help("When words need review", icon: "text.bubble", text: "If the destination changes, Within can’t type into the app, or insertion is uncertain, Within keeps your words for review. Return rechecks the original field. Copy uses the clipboard only when you choose it. In apps Within can’t type into, such as ChatGPT, turn on Paste when Within can’t type directly in Settings → Privacy and it pastes instead; the pill says Inserted when Within sees the words arrive and Pasted when it can’t tell. Closing recovery keeps pending words in memory; Discard removes them after confirmation.")
                 if model.showsMeetingsSpace {
                     help("Meeting notes", icon: "person.2.wave.2", text: MeetingSettingsPage.help)
                 }

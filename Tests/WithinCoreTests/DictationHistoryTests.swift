@@ -169,4 +169,34 @@ final class DictationHistoryTests: XCTestCase {
         XCTAssertEqual(HistoryPolicy.matching([entry], query: "", outcome: .pasted).count, 1)
         XCTAssertTrue(HistoryPolicy.matching([entry], query: "", outcome: .inserted).isEmpty)
     }
+
+    /// Build 29's entry, as its synthesized Codable decoded one: three outcomes, and an unknown one fails the whole file.
+    private struct Build29Entry: Codable {
+        enum Outcome: String, Codable { case inserted, copied, review }
+        let id: UUID; let date: Date; let text: String; let app: String?; let outcome: Outcome?; let dictation: UUID?
+    }
+
+    func testBuild29StillReadsAFileWithPastedEntries() throws {
+        let entries = [HistoryEntry(date: Date(timeIntervalSince1970: 1_800_000_000), text: "Pasted words.", app: "ChatGPT", outcome: .pasted),
+                       HistoryEntry(date: Date(timeIntervalSince1970: 1_800_000_100), text: "Kept.", app: "Notes", outcome: .review, dictation: UUID()),
+                       HistoryEntry(date: Date(timeIntervalSince1970: 1_800_000_200), text: "Typed.", app: "Mail", outcome: .inserted)]
+        let data = try JSONEncoder().encode(entries)
+        // Build 29 reads every entry; the pasted one has no outcome there, as entries from before build 25 had none.
+        let old = try JSONDecoder().decode([Build29Entry].self, from: data)
+        XCTAssertEqual(old.map(\.text), entries.map(\.text))
+        XCTAssertNil(old[0].outcome); XCTAssertEqual(old[1].outcome, .review); XCTAssertEqual(old[2].outcome, .inserted)
+        XCTAssertEqual(old[1].dictation, entries[1].dictation)
+        // And this build reads them back exactly.
+        XCTAssertEqual(try JSONDecoder().decode([HistoryEntry].self, from: data), entries)
+        // A file written by build 29 reads the same as before.
+        let written = try JSONEncoder().encode(old)
+        XCTAssertEqual(try JSONDecoder().decode([HistoryEntry].self, from: written).map(\.outcome), [nil, .review, .inserted])
+    }
+
+    func testAnUnknownOutcomeReadsAsNoneRatherThanFailingTheFile() throws {
+        let json = #"[{"id":"7D1F5B0E-7A0B-4C4B-9C61-0D8B8A1B2C3D","date":800000000,"text":"From the future.","app":"Notes","outcome":"teleported"}]"#
+        let entries = try JSONDecoder().decode([HistoryEntry].self, from: Data(json.utf8))
+        XCTAssertEqual(entries.first?.text, "From the future.")
+        XCTAssertNil(entries.first?.outcome)
+    }
 }

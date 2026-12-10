@@ -171,7 +171,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             alert.addButton(withTitle: "Keep Within open"); alert.addButton(withTitle: "Quit and discard")
             if runConfirmation(alert) != .alertSecondButtonReturn { return .terminateCancel }
         }
-        model.shutdown(); return .terminateNow
+        model.shutdown()
+        // A paste still holding the clipboard puts the previous contents back first, at most 700 ms after its key.
+        guard CompatibilityPaste.restorationPending else { return .terminateNow }
+        CompatibilityPaste.whenRestored { NSApp.reply(toApplicationShouldTerminate: true) }
+        return .terminateLater
     }
     /// Every quit path first writes pending note edits and retries failed ones; if a note still can't be saved,
     /// the person decides. Logout, restart and shutdown never wait on an alert.
