@@ -183,7 +183,6 @@ final class CompatibilityPaste {
         let text = InsertionSpacing.prefix(for: words, after: memory, now: before) + words
         guard stillCurrent(), !Task.isCancelled else { return .notSent(.focusChanged, "Canceled before paste. Your words are here.") }
         if let reason = destination.blockReason() { return .notSent(reason, Self.explanation(reason)) }
-        guard board.changeCount == saved.changeCount else { return .notSent(.notAccepted, "Your clipboard changed before paste. Your words are here.") }
         guard let down = CGEvent(keyboardEventSource: nil, virtualKey: pasteKey, keyDown: true),
               let up = CGEvent(keyboardEventSource: nil, virtualKey: pasteKey, keyDown: false) else {
             return .notSent(.notAccepted, "The paste action wasn’t available. Your words are here.")
@@ -192,6 +191,8 @@ final class CompatibilityPaste {
         let item = NSPasteboardItem()
         item.setString(text, forType: .string); item.setData(Data(), forType: transient); item.setData(Data(), forType: concealed)
         item.setData(token, forType: marker)
+        // Compared right before clearing, so a copy made while Within checked the app isn't erased.
+        guard board.changeCount == saved.changeCount else { return .notSent(.notAccepted, "Your clipboard changed before paste. Your words are here.") }
         // Clears the clipboard for this Mac only: the words aren't offered to other devices through Universal Clipboard.
         let clearCount = board.prepareForNewContents(with: .currentHostOnly)
         let lease = ClipboardLease(ownedChangeCount: clearCount)
@@ -223,22 +224,31 @@ final class CompatibilityPaste {
             _ = restore(saved, to: board, lease: lease)
             return .notSent(reason, Self.explanation(reason))
         }
-        guard staged() else { return .notSent(.notAccepted, "Your clipboard changed before paste. Your words are here.") }
+        // Escape held right now means the person is canceling: nothing goes.
+        if CGEventSource.keyState(.combinedSessionState, key: 53) {
+            _ = restore(saved, to: board, lease: lease)
+            return .notSent(.focusChanged, "Canceled before paste. Your words are here.")
+        }
+        guard staged() else {
+            // The marker may only have been slow to read: restoration still checks that the item is Within's own.
+            _ = restore(saved, to: board, lease: lease)
+            return .notSent(.notAccepted, "Your clipboard changed before paste. Your words are here.")
+        }
         let pressed = ContinuousClock.now
         down.flags = .maskCommand; up.flags = .maskCommand
         down.post(tap: .cghidEventTap); up.post(tap: .cghidEventTap)
         sent()
-        // A field whose length grew by exactly the words has read the clipboard, so it can be restored at once. A caret
-        // move alone could be an arrow key, so it isn't enough; otherwise the app gets the whole read window, even if the
-        // dictation is canceled meanwhile.
-        var confirmed = false, readEarly = false, proven: InsertionMemory?
-        if let target = destination.target, let before, !before.isEmpty {
+        // A paste counts as confirmed only when the field, with nothing selected before, grew by exactly the words: a caret
+        // move alone could be an arrow key, and a replaced selection could be typing. Then the field has read the
+        // clipboard, so it can be restored at once; otherwise the app gets the whole read window, even if the dictation
+        // is canceled meanwhile.
+        var confirmed = false, proven: InsertionMemory?
+        if let target = destination.target, let before, let old = before.characters, before.selectionLength == 0 {
             let settled = await target.settle(before: before, length: text.utf16.count, window: readWindow, stillCurrent: { true })
-            confirmed = settled.check == .confirmed
-            readEarly = confirmed && before.characters != nil && settled.after?.characters != nil
-            proven = settled.after.flatMap { InsertionMemory.proven(inserted: text, before: before, after: $0) }
+            confirmed = settled.check == .confirmed && settled.after?.characters == old + text.utf16.count
+            proven = confirmed ? settled.after.flatMap { InsertionMemory.proven(inserted: text, before: before, after: $0) } : nil
         }
-        if !readEarly { await waitUninterrupted(until: pressed.advanced(by: readWindow)) }
+        if !confirmed { await waitUninterrupted(until: pressed.advanced(by: readWindow)) }
         let restored = restore(saved, to: board, lease: lease)
         return .pasted(written: text, confirmed: confirmed, memory: proven, clipboardRestored: restored)
     }

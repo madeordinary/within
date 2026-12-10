@@ -29,6 +29,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var localKeyMonitor: Any?
     private var lockDescriptor: Int32 = -1
     private var finishingMeetingToQuit = false
+    /// Quit is waiting for a meeting to save or a paste to put the clipboard back: the Quit items are off meanwhile, since
+    /// a second terminate while AppKit waits quits at once.
+    private var quitPending: Bool { finishingMeetingToQuit || waitingForPasteToQuit }
+    private var waitingForPasteToQuit = false
+    /// Replies to a deferred terminate once any paste has put the previous clipboard back.
+    private func replyToTerminate(_ quit: Bool) {
+        guard quit, CompatibilityPaste.restorationPending else { NSApp.reply(toApplicationShouldTerminate: quit); return }
+        waitingForPasteToQuit = true; refreshStatus()
+        CompatibilityPaste.whenRestored { [weak self] in
+            self?.waitingForPasteToQuit = false
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
@@ -85,6 +98,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                           Self.canHideRecovery(for: event.window, recovery: self.mainWindow) else { return event }
                     self.mainWindow?.orderOut(nil)
                 }
+                // Once a paste has gone, Escape belongs to the app it went to.
+                else if self.model.pasteSending { return event }
                 else { self.model.cancel(cause: .escape) }
                 return nil
             }
@@ -141,7 +156,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 let saved = await quitting.value
                 self?.finishingMeetingToQuit = false; self?.refreshStatus()
                 if saved { model.shutdown() }
-                NSApp.reply(toApplicationShouldTerminate: saved)
+                // A paste still holding the clipboard puts the previous contents back first.
+                if let self { self.replyToTerminate(saved) } else { NSApp.reply(toApplicationShouldTerminate: saved) }
                 guard !saved else { return }
                 let failed = NSAlert()
                 if model.meetings.deletionPending {
@@ -174,7 +190,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         model.shutdown()
         // A paste still holding the clipboard puts the previous contents back first, at most 700 ms after its key.
         guard CompatibilityPaste.restorationPending else { return .terminateNow }
-        CompatibilityPaste.whenRestored { NSApp.reply(toApplicationShouldTerminate: true) }
+        replyToTerminate(true)
         return .terminateLater
     }
     /// Every quit path first writes pending note edits and retries failed ones; if a note still can't be saved,
@@ -309,7 +325,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc private func openSetup() { showSetupWindow() }
     @objc private func openPractice() { showPracticeWindow() }
     /// A second terminate while Finish and Quit saves would end the app at once, so it does nothing then.
-    @objc private func quit() { if !finishingMeetingToQuit { NSApp.terminate(nil) } }
+    @objc private func quit() { if !quitPending { NSApp.terminate(nil) } }
     /// Setup for a new meeting; nothing starts until its Start meeting.
     @objc private func newMeeting() { if navigate(to: .meetings) { model.newMeeting() } }
     /// Resume needing the acknowledgment shows the meeting's checkbox instead, since only it can give one.
@@ -383,7 +399,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         guard menuItem.action == #selector(quit) else { return true }
         menuItem.title = finishingMeetingToQuit ? Self.finishingTitle : "Quit Within"
-        return !finishingMeetingToQuit
+        return !quitPending
     }
     private static let finishingTitle = "Finishing Meeting Notes…"
 
@@ -602,7 +618,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let active = model.phase == .preparing || model.phase == .recording || model.phase == .transcribing
         actionItem?.title = model.isRecordingNote ? "Stop Note Recording" : model.isActive ? "Stop and Transcribe" : "Start Dictation"
         actionItem?.isEnabled = model.isActive || model.canStartDictationHoldingWords
-        cancelItem?.isEnabled = active
+        cancelItem?.isEnabled = active && !model.pasteSending
         // Dictation's items would stop the meeting's session; a meeting has its own controls.
         let meeting = model.activeCapture == .meeting
         actionItem?.isHidden = meeting; cancelItem?.isHidden = meeting
@@ -615,7 +631,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         insertLastItem?.keyEquivalentModifierMask = [.control, .command]
         originalItem?.isHidden = model.lastDictationChange == nil
         quitItem?.title = finishingMeetingToQuit ? Self.finishingTitle : "Quit Within"
-        quitItem?.isEnabled = !finishingMeetingToQuit
+        quitItem?.isEnabled = !quitPending
         guard let items = meetingStatusItems else { return }
         let meetings = model.meetings, lines = model.meetingMenuLines
         let open = lines != nil, recovered = !meetings.isOpen && !model.meetingsToReview.isEmpty

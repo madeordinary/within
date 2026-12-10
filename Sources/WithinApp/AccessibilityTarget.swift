@@ -172,10 +172,15 @@ final class AccessibilityTarget {
     static func pasteBlockWithoutField(in app: NSRunningApplication) -> RecoveryReason? {
         let pass = AXReadPass(deadline: .now.advanced(by: .milliseconds(650)))
         let axApp = AXUIElementCreateApplication(app.processIdentifier)
-        guard let element = pass.element(axApp, kAXFocusedUIElementAttribute) else { return pass.stalled ? .unknownSafety : nil }
-        let role = pass.role(element)
-        guard !pass.stalled else { return .unknownSafety }
-        let secure = role.map(PasteFallback.textRoles.contains) == true ? pass.secureStatus(element) : nil
+        var value: CFTypeRef?
+        let error = pass.request(axApp) { AXUIElementCopyAttributeValue(axApp, kAXFocusedUIElementAttribute as CFString, &value) }
+        // Only an explicit "no value" means nothing is focused; any other error leaves the focused element unknown.
+        if error == .noValue, !pass.stalled { return nil }
+        guard error == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID(), !pass.stalled else { return .unknownSafety }
+        let element = value as! AXUIElement
+        // A focused element whose role can't be read could be a protected field.
+        guard let role = pass.role(element), !pass.stalled else { return .unknownSafety }
+        let secure = PasteFallback.textRoles.contains(role) ? pass.secureStatus(element) : nil
         guard !pass.stalled else { return .unknownSafety }
         return PasteFallback.blockForFocus(role: role, secure: secure)
     }

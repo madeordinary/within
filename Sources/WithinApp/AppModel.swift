@@ -207,8 +207,9 @@ final class AppModel: ObservableObject {
     private var pasteWouldHelp = false
     /// The words in review got there where a paste would have gone, so the review page offers the setting.
     private var recoverySuggestsPaste = false
-    /// Command-V has gone and the clipboard isn't back yet: a cancel can't take the paste back, so it waits.
-    private var pasteSending = false
+    /// Command-V has gone and the clipboard isn't back yet: Escape and Cancel can't take the paste back, so they're off,
+    /// and a lock lets the dictation finish rather than interrupting it.
+    @Published private(set) var pasteSending = false
     /// Insert Last Dictation's paste with no field: its app, and whether another app came to the front since.
     private var insertLastPasteApp: pid_t?
     private var insertLastPasteLeft = false
@@ -688,6 +689,10 @@ final class AppModel: ObservableObject {
             let chromium = front.map { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier && ChromiumApps.contains($0) } ?? false
             // Watch for clicks and focus keys from before the first AX query, so a move during capture is seen too.
             let watching = chromium && startInputWatch()
+            // With the paste setting on, the window in front is read before the field lookup, so a switch to another
+            // window during it can't become the paste's destination.
+            let windowAtShortcut = sessionPasteFallback && front.map { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier } == true
+                ? front.flatMap(AccessibilityTarget.focusedWindow(of:)) : nil
             let result = AccessibilityTarget.capture(expected: front, allowUnsupported: sessionPasteFallback)
             // Only an Electron app Within has just woken, still building its tree, may answer slowly or with no focus.
             let waking = chromium && front.map { ChromiumApps.mayStillBeWaking($0, within: Self.chromiumCaptureWindow) } == true
@@ -721,11 +726,15 @@ final class AppModel: ObservableObject {
                 if case .blocked(.unsupported) = failure { pasteWouldHelp = true }
                 let timedOut: Bool = if case .unresponsive = failure { true } else { false }
                 if !timedOut, let front, front.processIdentifier != ProcessInfo.processInfo.processIdentifier,
-                   let reason = initialBlock, PasteFallback.allowsPasteWithoutField(after: reason),
-                   let window = pendingCapture?.window ?? AccessibilityTarget.focusedWindow(of: front) {
-                    pasteWouldHelp = true
-                    if sessionPasteFallback, AccessibilityTarget.pasteBlockWithoutField(in: front) == nil {
-                        pasteWithoutField = .init(app: front, window: window)
+                   let reason = initialBlock, PasteFallback.allowsPasteWithoutField(after: reason) {
+                    // Only with the setting on is what's focused checked; an unchecked text field isn't offered a paste.
+                    if sessionPasteFallback {
+                        if let window = windowAtShortcut, pendingCapture.map({ CFEqual($0.window, window) }) ?? true,
+                           AccessibilityTarget.pasteBlockWithoutField(in: front) == nil {
+                            pasteWithoutField = .init(app: front, window: window); pasteWouldHelp = true
+                        }
+                    } else if reason != .unknownSafety, (pendingCapture?.window ?? AccessibilityTarget.focusedWindow(of: front)) != nil {
+                        pasteWouldHelp = true
                     }
                 }
             }
@@ -864,7 +873,12 @@ final class AppModel: ObservableObject {
     }
 
     func suspendEscapeShortcut() { if !previewMode { shortcut.stopEscapeMonitor() } }
+    /// Command-V has gone: from here Escape belongs to the app again, and Cancel is off until the dictation finishes.
+    private func pasteWentOut() {
+        pasteSending = true; suspendEscapeShortcut(); notify()
+    }
     func resumeEscapeShortcut() {
+        guard !pasteSending else { return }
         // A long note recording or a meeting is never canceled by a global Escape.
         guard !previewMode, activeCapture == .dictation else { return }
         shortcut.monitorEscape { [weak self] in self?.cancel(cause: .escape) }
@@ -936,13 +950,14 @@ final class AppModel: ObservableObject {
     func cancel() { cancel(cause: .cancelButton) }
     func cancel(cause: RecordingStopCause) {
         guard activeCapture != .meeting || cause == .shutdown else { return }
+        // Command-V has gone: Escape or Cancel can't take the paste back, so the dictation finishes and says where its
+        // words went. A lock, sleep or quit still ends it, as the session itself is interrupted then.
+        if pasteSending, cause == .escape || cause == .cancelButton { return }
         // Canceling a note recording keeps what was heard: it stops and saves instead.
         if isRecordingNote, cause != .shutdown { stop(cause: cause); return }
         cancel(reason: "Canceled. Microphone off.", cause: cause)
     }
     private func cancel(reason: String, cause: RecordingStopCause) {
-        // Command-V has gone: the paste can't be taken back, so the dictation finishes and says where its words went.
-        guard !pasteSending || cause == .shutdown else { return }
         let hadCapture = phase == .recording && !isRecordingNote
         if !isRecordingNote { deliveryDiagnostics.begin(cause: cause) }
         capture.stop(reusingStoppedEngine: false); pulse?.cancel(); pulse = nil; shortcut.stopEscapeMonitor()
@@ -990,8 +1005,8 @@ final class AppModel: ObservableObject {
         else if target == nil, let destination = pasteWithoutField, let reason = initialBlock, PasteFallback.allowsPasteWithoutField(after: reason) {
             if trial.authorize(rechecked(evidence(for: destination))) {
                 let outcome = await CompatibilityPaste.perform(text: text, into: destination,
-                    stillCurrent: { self.session.isCurrent(id) && !self.pasteWithoutFieldLeft }, sent: { self.pasteSending = true })
-                pasteSending = false
+                    stillCurrent: { self.session.isCurrent(id) && !self.pasteWithoutFieldLeft }, sent: pasteWentOut)
+                pasteSending = false; notify()
                 guard session.isCurrent(id), !Task.isCancelled else { return .canceled }
                 pasted = apply(outcome)
             }
@@ -1000,8 +1015,8 @@ final class AppModel: ObservableObject {
         else if pasteChosenForSession, let target {
             if trial.authorize(rechecked(target.evidence(forCompatibilityPaste: true))) {
                 let outcome = await CompatibilityPaste.perform(text: text, into: .init(target: target), continuing: continuation(for: target),
-                    stillCurrent: { self.session.isCurrent(id) }, sent: { self.pasteSending = true })
-                pasteSending = false
+                    stillCurrent: { self.session.isCurrent(id) }, sent: pasteWentOut)
+                pasteSending = false; notify()
                 guard session.isCurrent(id), !Task.isCancelled else { return .canceled }
                 pasted = apply(outcome); proven = pasted?.memory
             }
@@ -1025,17 +1040,22 @@ final class AppModel: ObservableObject {
             // With no field, the app in front when the paste went is the one named.
             let app = target?.capturedAppName ?? blockedAppName
             let unconfirmed = pasted?.unconfirmed == true
-            remember(proven, in: target)
+            // A lock or sleep during the write or the paste's wait: the words went and History, if on, says so, but
+            // nothing is kept in memory, shown or announced afterwards.
+            let boundaryPassed = boundaryCount != boundaryAtDelivery
+            remember(boundaryPassed ? nil : proven, in: target)
             session.finish(id); releaseTarget()
             let note = pasted?.clipboardRestored == false ? Self.clipboardNotRestored : nil
             message = unconfirmed ? Self.pastedMessage(app: app, changes: result.changes, note: note) : Self.insertedMessage(changes: result.changes, note: note)
             let verb = unconfirmed ? "pasted" : "inserted"
-            announce((result.changed ? "Dictation \(verb). \(Self.changeSummary(result.changes))." : "Dictation \(verb).") + (note.map { " \($0)" } ?? ""))
+            if !boundaryPassed {
+                announce((result.changed ? "Dictation \(verb). \(Self.changeSummary(result.changes))." : "Dictation \(verb).") + (note.map { " \($0)" } ?? ""))
+            }
             let place: HistoryOutcome = unconfirmed ? .pasted : .inserted
             recordHistory(text, practice: isPracticeSession, app: app, outcome: place, dictation: id)
-            if result.changed { keepLastDictationChange(original: result.original, changes: result.changes, sessionID: id) }
-            if !isPracticeSession {
-                if boundaryCount == boundaryAtDelivery { setRecentDictation(text, sessionID: id, app: app, outcome: place) }
+            if result.changed, !boundaryPassed { keepLastDictationChange(original: result.original, changes: result.changes, sessionID: id) }
+            if !isPracticeSession, !boundaryPassed {
+                setRecentDictation(text, sessionID: id, app: app, outcome: place)
                 flashOutcome(unconfirmed ? .pasted : .inserted)
             }
             return unconfirmed ? .pasted : .inserted
@@ -1050,8 +1070,8 @@ final class AppModel: ObservableObject {
             else { recoveryReason = .uncertainWrite }
             lastErrorCode = recoveryReason?.rawValue ?? "insertion_unconfirmed"
             recoveryDetail = forcedRecovery ?? recoveryReason.map(recoveryExplanation) ?? "Your words are ready for review."
-            recoverySuggestsPaste = pasteWouldHelp && !isPracticeSession
-                && [.noTextField, .targetUnavailable, .unsupported, .notAccepted, .unknownSafety, .uncertainWrite].contains(recoveryReason)
+            recoverySuggestsPaste = pasteWouldHelp && !isPracticeSession && forcedRecovery == nil
+                && [.noTextField, .unsupported, .notAccepted, .unknownSafety, .uncertainWrite].contains(recoveryReason)
             // Return writes directly, so a dictation planned as a paste doesn't offer it: Copy and Insert Last Dictation remain.
             if pasteChosenForSession { target?.stopObserving(); target = nil }
             message = "Your words are here."; notify(); showRecovery?(); announce("Your dictation is ready for review")
@@ -1139,7 +1159,7 @@ final class AppModel: ObservableObject {
     /// Ends pending words once they're copied, inserted or discarded. A model unloading meanwhile doesn't touch the
     /// session, so a confirmed Copy or Return always finishes, and the words can't be used twice.
     private func clearResolved() {
-        session.cancel(); trial.discard(); releaseTarget(); recoveryReason = nil; recoveryDetail = ""; recoveryAppName = nil
+        session.cancel(); trial.discard(); releaseTarget(); recoveryReason = nil; recoveryDetail = ""; recoveryAppName = nil; recoverySuggestsPaste = false
         pendingCaution = nil
         // "Words waiting for review" would no longer be true.
         if pillOutcome == .review { clearPillOutcome() }
@@ -1256,6 +1276,7 @@ final class AppModel: ObservableObject {
         case nil: TargetEvidence()
         case .permissionRequired?: TargetEvidence(permissionGranted: false)
         case .secureField?: TargetEvidence(secure: true)
+        case .unknownSafety?: TargetEvidence(secure: nil)
         default: TargetEvidence(focusChanged: true)
         }
     }
@@ -1475,11 +1496,11 @@ final class AppModel: ObservableObject {
     var microphoneName: String { selectedInputName == "System default" ? "System default microphone" : selectedInputName }
 
     /// Writes the newest dictation into the field in front, through Accessibility as a dictation would. With the paste
-    /// fallback on, it pastes where a dictation would. Words waiting for review are resolved once the write is confirmed
-    /// or the paste has gone.
+    /// fallback on, it pastes where a dictation would. Words waiting for review are resolved once the write or paste is
+    /// confirmed; an unconfirmed paste leaves them in review with a caution, and a newest dictation is labeled Pasted.
     func insertLast() {
         guard canInsertLast else {
-            if !insertingLast, !editingShortcut, activeCapture == .none, phase == .ready {
+            if !insertingLast, !editingShortcut, activeCapture == .none, phase == .ready, !workerBusy {
                 // A clock set back can expire the words before their timer does.
                 if recentDictation?.isExpired(at: Date()) == true { clearRecentDictation() }
                 message = Self.insertLastUnavailable; announce(message); flashOutcome(.notInserted)
@@ -1495,6 +1516,8 @@ final class AppModel: ObservableObject {
         let mine = front?.processIdentifier == ProcessInfo.processInfo.processIdentifier
         // Words whose last write may still land are never pasted too: that could double them.
         let mayPaste = compatibilityPaste && !(pendingID != nil && recoveryReason == .uncertainWrite)
+        // Read before the lookup, so a switch to another window during it can't become the paste's destination.
+        let windowAtRequest = mayPaste && !mine ? front.flatMap(AccessibilityTarget.focusedWindow(of:)) : nil
         let captured: Result<(target: AccessibilityTarget, canReplaceSelection: Bool), TargetError> =
             NSApp.keyWindow == nil && front != nil && !mine
             ? AccessibilityTarget.capture(expected: front, allowUnsupported: mayPaste, budget: .milliseconds(400)) : .failure(.blocked(.noTextField))
@@ -1512,7 +1535,7 @@ final class AppModel: ObservableObject {
             // would: never after a timeout, and only with its focused window known.
             let reason: RecoveryReason? = switch failure { case .blocked(let reason): reason; case .noFocus: .noTextField; case .unresponsive: nil }
             guard mayPaste, NSApp.keyWindow == nil, let reason, PasteFallback.allowsPasteWithoutField(after: reason), let front, !mine,
-                  let window = AccessibilityTarget.focusedWindow(of: front) else {
+                  let window = windowAtRequest else {
                 message = Self.insertLastRefusal(failure); announce(message); flashOutcome(.notInserted); return
             }
             target = nil
@@ -1570,7 +1593,7 @@ final class AppModel: ObservableObject {
                     if historyKept { resolveHistory(id, to: place, text: words, app: appName, practice: false) }
                 } else if delivery.outcome == .uncertain {
                     trial.recover(.uncertainWrite); recoveryReason = .uncertainWrite
-                    recoveryDetail = caution
+                    recoveryDetail = caution; pendingCaution = caution; recoverySuggestsPaste = false
                 }
                 return
             }
@@ -1601,11 +1624,11 @@ final class AppModel: ObservableObject {
                 if let id = pendingID, session.isCurrent(id), phase == .recovery {
                     trial.recover(.uncertainWrite); recoveryReason = .uncertainWrite
                     recoveryDetail = caution
-                    pendingCaution = recoveryDetail
+                    pendingCaution = recoveryDetail; recoverySuggestsPaste = false
                 }
                 announce(message); flashOutcome(.checkField)
             case .notApplied:
-                message = notSentDetail.map { "Within didn’t paste into \(app). \($0)" }
+                message = notSentDetail
                     ?? (pasteDestination == nil ? "Within couldn’t type into \(app). Nothing was typed." : "Within couldn’t paste into \(app). Nothing was pasted.")
                 announce(message); flashOutcome(.notInserted)
             }
@@ -2999,7 +3022,8 @@ final class AppModel: ObservableObject {
         capture.stop(reusingStoppedEngine: false)
         if hadCapture { deliveryDiagnostics.mark(.captureStopped) }
         recordStop(.systemBoundary)
-        if session.interruptForSystemBoundary() { cancel(cause: .systemBoundary) }
+        // A paste whose key has gone finishes instead: its words left, and History, if on, says where.
+        if !pasteSending, session.interruptForSystemBoundary() { cancel(cause: .systemBoundary) }
         else if phase == .recovery {
             recoveryActionEpoch += 1; returning = false
             target?.markFocusChanged(); dismissRecovery?()

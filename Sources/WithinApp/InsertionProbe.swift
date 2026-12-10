@@ -7,9 +7,9 @@ import WithinCore
 /// fixed marker into that field and records whether the field changed. Run it as the bundle so Accessibility is
 /// Within's and the app in front stays in front:
 /// `open -g -W -n Within.app --args --insertion-probe <delay-seconds> <out.json> [write|type|prompt|paste|paste-undo]`
-/// `paste` runs the paste fallback's decision and paste exactly as dictation would with the setting on, with a fixed
-/// marker; `paste-undo` then presses Command-Z once if the paste went. The report says whether the clipboard's string
-/// and types came back, never what they are.
+/// `paste` runs the paste fallback's decision and paste as dictation would with the setting on, with a fixed marker;
+/// `paste-undo` then presses Command-Z once, only if the field confirmed the paste. The report says whether the
+/// clipboard's string and types came back, never what they are.
 @MainActor
 func insertionProbe() async {
     let args = CommandLine.arguments
@@ -17,6 +17,8 @@ func insertionProbe() async {
         print("Usage: Within --insertion-probe delay-seconds output-json [write|type|prompt]"); exit(2)
     }
     let output = URL(fileURLWithPath: args[index + 2])
+    // The paste checks read NSApp; the probe runs before the app's own setup.
+    _ = NSApplication.shared
     let write = args.count > index + 3 && args[index + 3] == "write"
     let typeMode = args.count > index + 3 && args[index + 3] == "type"
     let pasteMode = args.count > index + 3 && args[index + 3].hasPrefix("paste")
@@ -62,7 +64,8 @@ func insertionProbe() async {
             attempts.append(["ms": milliseconds(), "result": "noFocus", "focusError": focusError(axApp),
                              "windowReadable": AccessibilityTarget.focusedWindow(of: app) != nil,
                              "mayStillBeWaking": ChromiumApps.mayStillBeWaking(app, within: AppModel.chromiumCaptureWindow)])
-        case .failure(.unresponsive): lastBlock = .noTextField; attempts.append(["ms": milliseconds(), "result": "unresponsive"])
+        // As in dictation, a timeout never leads to a paste with no field.
+        case .failure(.unresponsive): lastBlock = nil; attempts.append(["ms": milliseconds(), "result": "unresponsive"])
         }
         if found == nil { try? await Task.sleep(for: .milliseconds(100)) }
     }
@@ -117,7 +120,7 @@ func insertionProbe() async {
             if pastes { destination = .init(target: found.target) }
         } else if let lastBlock {
             report["lastBlock"] = lastBlock.rawValue
-            if PasteFallback.allowsPasteWithoutField(after: lastBlock) { destination = .init(app: app, window: startWindow) }
+            if PasteFallback.allowsPasteWithoutField(after: lastBlock), let startWindow { destination = .init(app: app, window: startWindow) }
         }
         report["startWindowReadable"] = startWindow != nil
         if let destination {
@@ -129,14 +132,14 @@ func insertionProbe() async {
             case .pasted(_, let confirmed, let memory, let restored):
                 report["outcome"] = "pasted"; report["confirmed"] = confirmed; report["memory"] = memory != nil
                 report["clipboardRestoredReported"] = restored
-                if undoPaste {
+                if undoPaste, confirmed {
                     try? await Task.sleep(for: .milliseconds(150))
                     let down = CGEvent(keyboardEventSource: nil, virtualKey: 6, keyDown: true), up = CGEvent(keyboardEventSource: nil, virtualKey: 6, keyDown: false)
                     down?.flags = .maskCommand; up?.flags = .maskCommand
                     down?.post(tap: .cghidEventTap); up?.post(tap: .cghidEventTap)
                     report["undoSent"] = true
                 }
-            case .notSent(let reason): report["outcome"] = "notSent"; report["notSentReason"] = reason
+            case .notSent(let reason, let detail): report["outcome"] = "notSent"; report["notSentReason"] = reason.rawValue; report["notSentDetail"] = detail
             }
             report["pasteMs"] = Int(pasteStarted.duration(to: clock.now) / .milliseconds(1))
             // Compared in memory only; the report never holds clipboard contents.

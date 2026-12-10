@@ -353,7 +353,7 @@ struct SettingsView: View {
                         })).labelsHidden().toggleStyle(.switch).disabled(model.workerBusy || model.activeCapture != .none || model.insertingLast)
                     }
                     if model.compatibilityPaste {
-                        Text("While your words are on the clipboard, for under a second, other apps and clipboard managers can read them. They aren’t sent to your other devices.")
+                        Text("While your words are on the clipboard, briefly, other apps and clipboard managers can read them. They aren’t sent to your other devices.")
                             .font(.system(size: 12)).foregroundStyle(Palette.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                 }.withinSurface()
