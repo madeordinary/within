@@ -39,7 +39,7 @@
 - Recording starts only when you use your shortcut or choose an action such as **Start practice** or **Record** in a note. Granting Microphone permission does not start recording.
 - The speech model (about 630 MB) downloads from Hugging Face only when you choose **Download local model**. Transcription then runs locally.
 - No account, telemetry or cloud transcription.
-- Within uses the clipboard only when you choose **Copy** or turn on the experimental compatibility paste.
+- Within uses the clipboard only when you choose **Copy** or turn on **Paste when Within can't type directly**.
 - Automatic update checks are off until you turn them on. A check asks GitHub for this repository's release list and sends no dictation, notes or usage data. **Install Update…** downloads the signed update feed and disk image from GitHub.
 
 Read [privacy and boundaries](docs/PRIVACY.md) before trying the preview.
@@ -74,10 +74,10 @@ Within's window has a sidebar with **Home**, **History**, **Notes**, **Settings*
 - **Dictate into another app.** Click into a text field, then hold Control–Shift–Space (the default), speak and release. A small recording pill shows while you speak, then briefly says what happened: inserted, waiting for review, or no speech heard. It doesn't take focus from the app you're typing in. **Escape** cancels the dictation and discards it. A dictation can last up to five minutes.
 - **Choose how the shortcut works.** Choose **Change…** in setup or in Settings → General to record another combination or a single key: Left or Right Control, Right Option or Right Command. **Hold to talk** records while you hold the shortcut. **Press to start / stop** starts with one press and finishes with the next. Single keys need Accessibility access to work in other apps.
 - **Practice first.** At the bottom of Home, expand **Try dictation here** for a temporary practice field. Practice text stays until you clear it or quit.
-- **If words don't arrive.** When insertion is uncertain, Within keeps the words in its window, and Home shows them at the top until you deal with them. If focus moved before the words were inserted, choose **Insert into …** on Home or **Return to … and Insert** on the review page. If the app may already have received them, check the field first to avoid duplicate text, then choose **Copy** or **Discard…**. To put your newest dictation into another field, click into it and choose **Insert Last Dictation** in the menu bar, or turn on its ⌃⌘V shortcut in Settings → General. It types the words and never uses the clipboard. If words are waiting for review, it uses those; otherwise Within keeps your newest dictation for 5 minutes for this.
+- **If words don't arrive.** When insertion is uncertain, Within keeps the words in its window, and Home shows them at the top until you deal with them. If focus moved before the words were inserted, choose **Insert into …** on Home or **Return to … and Insert** on the review page. If the app may already have received them, check the field first to avoid duplicate text, then choose **Copy** or **Discard…**. To put your newest dictation into another field, click into it and choose **Insert Last Dictation** in the menu bar, or turn on its ⌃⌘V shortcut in Settings → General. It types the words, and uses the clipboard only where a dictation would paste. If words are waiting for review, it uses those; otherwise Within keeps your newest dictation for 5 minutes for this.
 - **Close or quit.** Closing the window keeps your shortcut and the menu bar item working. **Quit Within** exits and asks before discarding an active or pending dictation.
 
-Compatibility paste, in Settings → Privacy, is an experimental fallback for fields that don't accept direct insertion. It briefly uses the clipboard and is off by default.
+**Paste when Within can't type directly**, in Settings → Privacy, is off until you turn it on. Within types straight into most apps; in apps where it can't, such as ChatGPT, it then pastes your words and puts back what you had copied, instead of keeping them for review. The pill says **Pasted** when Within couldn't see the words arrive.
 
 ## Updates
 

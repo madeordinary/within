@@ -284,7 +284,9 @@ struct SettingsView: View {
                         Toggle("Clean up my words", isOn: $model.cleanupEnabled).labelsHidden().toggleStyle(.switch)
                     }
                     Divider()
-                    row("Insert last dictation with ⌃⌘V", detail: "Puts your newest dictation, or words waiting for review, into the field you’re in, typed like a dictation and never through the clipboard. Within keeps the newest dictation in memory for 5 minutes. Also in the menu bar.") {
+                    row("Insert last dictation with ⌃⌘V", detail: model.compatibilityPaste
+                        ? "Puts your newest dictation, or words waiting for review, into the field you’re in, the way a dictation goes in, pasting where Within can’t type. Within keeps the newest dictation in memory for 5 minutes. Also in the menu bar."
+                        : "Puts your newest dictation, or words waiting for review, into the field you’re in, typed like a dictation and never through the clipboard. Within keeps the newest dictation in memory for 5 minutes. Also in the menu bar.") {
                         Toggle("Insert last dictation with Control–Command–V", isOn: Binding(get: { model.insertLastShortcutEnabled }, set: model.setInsertLastShortcut))
                             .labelsHidden().toggleStyle(.switch)
                     }
@@ -334,8 +336,8 @@ struct SettingsView: View {
                         Label(meetingNotesLine, systemImage: "person.2.wave.2")
                     }
                     Text(model.effectiveRetention.keepsHistory && !model.historyNeedsReconfirmation
-                         ? "Audio stays in memory. Words waiting for review stay here until you copy or discard them; History also keeps them for the period you chose, Copy updates that entry and Discard removes it. Copy uses your clipboard only when you choose it."
-                         : "Audio and pending words stay in memory. Copy uses your clipboard only when you choose it. Quitting clears pending text.")
+                         ? "Audio stays in memory. Words waiting for review stay here until you copy or discard them; History also keeps them for the period you chose, Copy updates that entry and Discard removes it. \(clipboardLine)"
+                         : "Audio and pending words stay in memory. \(clipboardLine) Quitting clears pending text.")
                         .font(.system(size: 12)).foregroundStyle(Palette.secondary)
                 }.withinSurface()
                     // A file removed in Finder since launch or the last hourly upkeep is reflected here.
@@ -343,14 +345,15 @@ struct SettingsView: View {
                 // Meetings saved by the developer preview stay visible and removable only while the space is hidden.
                 if !model.showsMeetingsSpace && (model.savedMeetingCount > 0 || model.meetingsUnlistable) { savedMeetings }
                 VStack(alignment: .leading, spacing: 12) {
-                    Toggle("Compatibility paste · experimental", isOn: Binding(get: { model.compatibilityPaste }, set: { value in
-                        if value { pasteDisclosure = true } else { model.compatibilityPaste = false }
-                    })).disabled(model.workerBusy || model.phase != .ready)
-                    Text("Off by default. Uses your clipboard and a paste shortcut only for an eligible field that cannot accept direct insertion. Protected or unknown fields still go to recovery.")
-                        .font(.system(size: 12)).foregroundStyle(Palette.secondary)
+                    row("Paste when Within can’t type directly",
+                        detail: "Within types straight into most apps. Where it can’t, such as in ChatGPT, it pastes your words instead and puts back what you had copied. Protected fields never get dictation.") {
+                        Toggle("Paste when Within can’t type directly", isOn: Binding(get: { model.compatibilityPaste }, set: { value in
+                            if value { pasteDisclosure = true } else { model.compatibilityPaste = false }
+                        })).labelsHidden().toggleStyle(.switch).disabled(model.workerBusy || model.phase != .ready)
+                    }
                     if model.compatibilityPaste {
-                        Text("Other apps and Universal Clipboard may read or sync the text. Within tries to restore your clipboard and asks you to check the result.")
-                            .font(.system(size: 12)).foregroundStyle(Palette.secondary)
+                        Text("While your words are on the clipboard, for under a second, other apps and clipboard managers can read them. They aren’t sent to your other devices.")
+                            .font(.system(size: 12)).foregroundStyle(Palette.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                 }.withinSurface()
             case "Model":
@@ -406,12 +409,17 @@ struct SettingsView: View {
             } message: {
                 Text("Their transcripts and notes will be removed from this Mac. It cannot be undone. \(meetingBackupCopies)")
             }
-            .confirmationDialog("Enable compatibility paste?", isPresented: $pasteDisclosure) {
-                Button("Enable compatibility paste") { model.compatibilityPaste = true }
+            .confirmationDialog("Paste when Within can’t type directly?", isPresented: $pasteDisclosure) {
+                Button("Turn on paste") { model.compatibilityPaste = true }
                 Button("Keep it off", role: .cancel) {}
             } message: {
-                Text("Your words will temporarily enter the clipboard. Other apps, clipboard managers, and Universal Clipboard may read or sync them. Clipboard restoration is best effort; you must review the insertion result.")
+                Text("In apps Within can’t type into, it will put your words on the clipboard for a moment, press Command-V, then put back what you had copied. While they’re there, other apps and clipboard managers can read them. Within can’t always see the words arrive; then the pill says Pasted rather than Inserted.")
             }
+    }
+    /// When Within uses the clipboard: Copy, and with the paste fallback on, a paste where it can't type.
+    private var clipboardLine: String {
+        model.compatibilityPaste ? "Within uses your clipboard when you choose Copy, and briefly to paste where it can’t type."
+            : "Copy uses your clipboard only when you choose it."
     }
     /// Settings → Privacy's line while the Meetings space is visible; Time Machine is named, since it is what the switch decides.
     private var meetingNotesLine: String {
@@ -516,7 +524,7 @@ struct HelpView: View {
                 help("Start with your cursor", icon: "cursorarrow", text: "Choose an editable field in another app, then use \(model.shortcutLabel). \(model.mode == .hold ? "Hold while speaking and release to finish." : "Press once to start and again to finish.") Escape cancels without transcribing.")
                 help("Try it here first", icon: "waveform", text: "Expand Try dictation here at the bottom of Home. Opening the practice area does not record; choose Start practice or use the shortcut while the area is open and Within is active. Your practice words stay until you clear them or quit.")
                 Button("Try dictation") { model.showPractice?() }.disabled(model.workerBusy)
-                help("When words need review", icon: "text.bubble", text: "If the destination changes or insertion is uncertain, Within keeps your words for review. Return rechecks the original field. Copy uses the clipboard only when you choose it. Closing recovery keeps pending words in memory; Discard removes them after confirmation.")
+                help("When words need review", icon: "text.bubble", text: "If the destination changes, Within can’t type into the app, or insertion is uncertain, Within keeps your words for review. Return rechecks the original field. Copy uses the clipboard only when you choose it. In apps Within can’t type into, such as ChatGPT, turn on Paste when Within can’t type directly in Settings → Privacy and it pastes instead; the pill then says Pasted. Closing recovery keeps pending words in memory; Discard removes them after confirmation.")
                 if model.showsMeetingsSpace {
                     help("Meeting notes", icon: "person.2.wave.2", text: MeetingSettingsPage.help)
                 }

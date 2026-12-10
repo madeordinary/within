@@ -206,10 +206,16 @@ final class InsertionTrialTests: XCTestCase {
         let browser = try bundle("Browser.app", ["Contents/Frameworks/Browser Framework.framework/Versions/A/Helpers/Browser Helper (Renderer).app"])
         try FileManager.default.createSymbolicLink(atPath: browser.appendingPathComponent("Contents/Frameworks/Browser Framework.framework/Versions/Current").path,
                                                    withDestinationPath: "A")
+        // The ChatGPT app names its renderer "Codex (Renderer).app", without "Helper", inside its framework's Helpers.
+        let unhelpered = try bundle("ChatGPT.app", ["Contents/Frameworks/Codex Framework.framework/Helpers/Codex (Renderer).app",
+                                                    "Contents/Frameworks/Codex Framework.framework/Helpers/Codex (GPU).app"])
+        let gpuOnly = try bundle("GPU.app", ["Contents/Frameworks/Other Framework.framework/Helpers/Other (GPU).app"])
         let native = try bundle("Native.app", ["Contents/Frameworks/Sparkle.framework/Versions/B", "Contents/MacOS"])
         let bare = try bundle("Bare.app", ["Contents/MacOS"])
         XCTAssertTrue(ChromiumBundle.contains(electron))
         XCTAssertTrue(ChromiumBundle.contains(browser))
+        XCTAssertTrue(ChromiumBundle.contains(unhelpered))
+        XCTAssertFalse(ChromiumBundle.contains(gpuOnly))
         XCTAssertFalse(ChromiumBundle.contains(native))
         XCTAssertFalse(ChromiumBundle.contains(bare))
         // A Frameworks folder that can't be read counts as Chromium, so writes are checked rather than trusted.
@@ -277,5 +283,22 @@ final class InsertionTrialTests: XCTestCase {
         XCTAssertNil(InsertionMemory(inserted: "Done.", after: .init(characters: 9, selectionLocation: 3, selectionLength: 0)))
         XCTAssertNil(InsertionMemory(inserted: "Done.", after: .init(characters: 5, selectionLocation: 7, selectionLength: 0)))
         XCTAssertNotNil(InsertionMemory(inserted: "Done.", after: .init(characters: 12, selectionLocation: 9, selectionLength: 0)))
+    }
+
+    func testPasteFallbackGoesOnlyWhereNoCheckedFieldOrDirectWriteCanBeTrusted() {
+        // No field to check: nothing focused, a field that went away, or a focused element that isn't a text role.
+        for reason in [RecoveryReason.noTextField, .targetUnavailable, .unknownSafety] {
+            XCTAssertTrue(PasteFallback.allowsPasteWithoutField(after: reason), "\(reason)")
+        }
+        // Never into a protected field, without permission, after a focus change, or after a write was tried.
+        for reason in [RecoveryReason.secureField, .permissionRequired, .focusChanged, .unsupported, .uncertainWrite, .notAccepted] {
+            XCTAssertFalse(PasteFallback.allowsPasteWithoutField(after: reason), "\(reason)")
+        }
+        // A native field that takes a direct write keeps it; one that can't, or a Chromium field off the typing list, pastes.
+        XCTAssertFalse(PasteFallback.pastesIntoField(canReplaceSelection: true, checksWrites: false, typesInstead: false))
+        XCTAssertTrue(PasteFallback.pastesIntoField(canReplaceSelection: false, checksWrites: false, typesInstead: false))
+        XCTAssertTrue(PasteFallback.pastesIntoField(canReplaceSelection: true, checksWrites: true, typesInstead: false))
+        // Claude's verified message box is typed into, never pasted.
+        XCTAssertFalse(PasteFallback.pastesIntoField(canReplaceSelection: true, checksWrites: true, typesInstead: true))
     }
 }

@@ -45,6 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             model.showSettings = { [weak self] in self?.showSettingsWindow() }
             model.showAudioSettings = { [weak self] in self?.showSettingsWindow(section: "Audio") }
             model.showGeneralSettings = { [weak self] in self?.showSettingsWindow(section: "General") }
+            model.showPrivacySettings = { [weak self] in self?.showSettingsWindow(section: "Privacy") }
             model.showModelSettings = { [weak self] in
                 guard let self else { return }
                 // Setup already has a Local speech step; stay in setup rather than leave it for Settings.

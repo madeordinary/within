@@ -454,7 +454,7 @@ extension AccessibilityTarget {
     /// Watches the field's length and selection until they show the words arrived or `window` passes. A Chromium
     /// renderer applies a change a little after the event or write that caused it.
     /// Waits for the field to show the write. `after` is the snapshot that confirmed it, if any.
-    private func settle(before: FieldSnapshot, length: Int, window: Duration, emptyParagraph: Bool = false,
+    func settle(before: FieldSnapshot, length: Int, window: Duration, emptyParagraph: Bool = false,
                         stillCurrent: () -> Bool) async -> (check: WriteCheck, after: FieldSnapshot?) {
         let deadline = ContinuousClock.now.advanced(by: window)
         var latest = WriteCheck.unchanged

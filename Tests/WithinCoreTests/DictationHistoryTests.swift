@@ -157,4 +157,16 @@ final class DictationHistoryTests: XCTestCase {
         XCTAssertEqual(RecentDictation(text: "x", sessionID: UUID(), app: " Mail ", outcome: .copied)?.placeLabel, "Copied · meant for Mail")
         XCTAssertNil(RecentDictation(text: "x", sessionID: UUID())?.placeLabel)
     }
+
+    func testPastedEntriesSayTheyWerePastedAndRoundTrip() throws {
+        XCTAssertEqual(HistoryEntry(date: Date(), text: "x", app: "ChatGPT", outcome: .pasted).placeLabel, "Pasted into ChatGPT")
+        XCTAssertEqual(HistoryEntry(date: Date(), text: "x", outcome: .pasted).placeLabel, "Pasted")
+        let entry = HistoryEntry(date: Date(timeIntervalSince1970: 1_800_000_000), text: "Hello there.", app: "ChatGPT", outcome: .pasted)
+        let decoded = try JSONDecoder().decode(HistoryEntry.self, from: JSONEncoder().encode(entry))
+        XCTAssertEqual(decoded, entry)
+        // Only review entries keep a dictation ID.
+        XCTAssertNil(HistoryEntry(date: Date(), text: "x", outcome: .pasted, dictation: UUID()).dictation)
+        XCTAssertEqual(HistoryPolicy.matching([entry], query: "", outcome: .pasted).count, 1)
+        XCTAssertTrue(HistoryPolicy.matching([entry], query: "", outcome: .inserted).isEmpty)
+    }
 }

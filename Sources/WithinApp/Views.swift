@@ -924,6 +924,14 @@ struct RecoveryView: View {
     @ViewBuilder private var pending: some View {
         Text("Your words are here.").font(Typography.display(30)).accessibilityAddTraits(.isHeader)
         Text(model.recoveryDetail).font(.system(size: 13)).foregroundStyle(Palette.secondary).fixedSize(horizontal: false, vertical: true)
+        if model.suggestsPasteFallback {
+            HStack(spacing: 8) {
+                Text("Within can paste into apps like this instead.").font(.system(size: 12)).foregroundStyle(Palette.secondary)
+                Button("Turn on paste…") { model.showPrivacySettings?() }.buttonStyle(.link).font(.system(size: 12))
+                    .foregroundStyle(Palette.accent).fixedSize()
+                    .accessibilityHint("Opens Settings, Privacy, where you can let Within paste when it can’t type directly.")
+            }
+        }
         if let app = model.recoveryAppName {
             Text("Meant for \(app)").font(.system(size: 12)).foregroundStyle(Palette.secondary)
         }
@@ -1028,6 +1036,7 @@ struct PillView: View {
     static func outcomeLook(_ outcome: AppModel.PillOutcome) -> (symbol: String, text: String) {
         switch outcome {
         case .inserted: ("checkmark.circle.fill", "Inserted")
+        case .pasted: ("doc.on.clipboard.fill", "Pasted")
         case .review: ("tray.full.fill", "Words waiting for review")
         case .noSpeech: ("mic.slash", "No speech heard")
         case .failed: ("exclamationmark.triangle.fill", "Didn’t finish · open Within")
@@ -1042,7 +1051,7 @@ struct PillView: View {
         let look = Self.outcomeLook(outcome)
         return HStack(spacing: 10) {
             Image(systemName: look.symbol).font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(outcome == .inserted ? go : outcome == .noSpeech ? .white.opacity(0.7) : caution)
+                .foregroundStyle(outcome == .inserted || outcome == .pasted ? go : outcome == .noSpeech ? .white.opacity(0.7) : caution)
                 .accessibilityHidden(true)
             Text(look.text).font(.system(size: 13, weight: .medium)).lineLimit(1)
         }.frame(width: Self.width, height: Self.height)

@@ -34,6 +34,9 @@ public enum HistoryOutcome: String, Codable, Sendable {
     case copied
     /// Waiting for review: saved as soon as it went there, so it outlives a quit. Copy or Return updates it; Discard removes it.
     case review
+    /// Pasted into the app it was meant for, with the paste fallback on, where Within couldn't see the words arrive.
+    /// A paste the field confirmed is `inserted`. Builds before 30 can't read an entry with this outcome.
+    case pasted
 
     /// Where the words went, as History, Home and the menu show it: "Inserted into Slack", "Copied · meant for Mail".
     public func label(app: String?) -> String {
@@ -41,6 +44,7 @@ public enum HistoryOutcome: String, Codable, Sendable {
         case .inserted: return app.map { "Inserted into \($0)" } ?? "Inserted"
         case .copied: return app.map { "Copied · meant for \($0)" } ?? "Copied"
         case .review: return app.map { "Kept for review · \($0)" } ?? "Kept for review"
+        case .pasted: return app.map { "Pasted into \($0)" } ?? "Pasted"
         }
     }
 }

@@ -59,6 +59,23 @@ public enum RecoveryReason: String, Equatable {
     public var permitsReturn: Bool { self == .focusChanged }
 }
 
+/// The paste fallback, an explicit setting: where Within can't type directly, it pastes through the clipboard instead.
+public enum PasteFallback {
+    /// Why no field could be used at the start, for which a paste into the app in front may still go ahead: nothing
+    /// usable was focused, or the focused element isn't a text role Within can check. A protected field, missing
+    /// permission or a focus change never qualifies, and the paste itself still refuses while secure input is on.
+    public static func allowsPasteWithoutField(after reason: RecoveryReason) -> Bool {
+        [.noTextField, .targetUnavailable, .unknownSafety].contains(reason)
+    }
+
+    /// Whether a field Within found gets a paste instead of a direct write: one that can't take a direct write, or one
+    /// in a Chromium-based app whose direct writes can be silently dropped, unless it's on the verified typing list.
+    /// A paste never follows a write that was tried, since a late write would duplicate the words.
+    public static func pastesIntoField(canReplaceSelection: Bool, checksWrites: Bool, typesInstead: Bool) -> Bool {
+        !canReplaceSelection || (checksWrites && !typesInstead)
+    }
+}
+
 public enum TrialPhase: Equatable {
     case ready, preparing, inserting, inserted, recovery(RecoveryReason)
 }

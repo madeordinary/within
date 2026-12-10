@@ -127,7 +127,7 @@ struct HistorySection: View {
     @State private var outcome: HistoryOutcome?
     @State private var app: String?
     private var keeping: Bool { model.historyRetention?.keepsHistory == true }
-    private static let outcomes: [(HistoryOutcome?, String)] = [(nil, "All"), (.inserted, "Inserted"), (.copied, "Copied"), (.review, "Kept for review")]
+    private static let outcomes: [(HistoryOutcome?, String)] = [(nil, "All"), (.inserted, "Inserted"), (.pasted, "Pasted"), (.copied, "Copied"), (.review, "Kept for review")]
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 8) {

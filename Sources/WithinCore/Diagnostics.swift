@@ -139,7 +139,7 @@ public enum RecordingDeliveryStage: String, CaseIterable {
 }
 
 public enum RecordingDeliveryOutcome: String, Encodable {
-    case inserted, recovery, practice
+    case inserted, pasted, recovery, practice
     case noSpeech = "no_speech"
     case canceled, failed
 }

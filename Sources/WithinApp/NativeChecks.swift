@@ -1651,13 +1651,15 @@ func nativeChecks(to output: URL) throws {
     // The pill shows each result for a moment; a new recording shows its own controls instead.
     let flashed = fixture("ready"); flashed.flashOutcome(.inserted)
     let recordingFlash = fixture("recording"); recordingFlash.flashOutcome(.review)
-    let looks: [AppModel.PillOutcome] = [.inserted, .review, .noSpeech, .failed, .checkField, .notInserted]
+    let looks: [AppModel.PillOutcome] = [.inserted, .pasted, .review, .noSpeech, .failed, .checkField, .notInserted]
     let pillOutcomePassed = flashed.pillOutcome == .inserted && PillView.outcome(for: flashed) == .inserted && AppDelegate.showsPill(flashed)
         && PillView.outcome(for: recordingFlash) == nil && AppDelegate.showsPill(recordingFlash)
         && Set(looks.map { PillView.outcomeLook($0).text }).count == looks.count
         && looks.allSatisfy { NSImage(systemSymbolName: PillView.outcomeLook($0).symbol, accessibilityDescription: nil) != nil }
         && fixture("pill-review").pillOutcome == .review && !AppDelegate.showsPill(fixture("ready"))
-        && ["recording-no-field", "recording-no-access", "recording-cant-type"].allSatisfy { fixture($0).typingHint == "Kept for review" }
+        && ["recording-no-field", "recording-no-access", "recording-cant-type"].allSatisfy { fixture($0).typingHint == AppModel.typingHintShown }
+        && fixture("recording-paste").typingHint == nil && fixture("pill-pasted").pillOutcome == .pasted
+        && fixture("recovery-paste-suggested").suggestsPasteFallback && !fixture("recovery").suggestsPasteFallback
     // Insert Last Dictation: only the newest words, in memory, for five minutes; nothing after a lock; pending words first.
     let recent = fixture("ready")
     let noneAtFirst = !recent.canInsertLast

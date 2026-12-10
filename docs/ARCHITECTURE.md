@@ -37,7 +37,7 @@ The original application, window, control, focus history, and secure-input state
 
 Accessibility cannot make focus checking and writing atomic, so real target-app validation remains required.
 
-Compatibility paste is an experimental, explicit setting. It is selected before capture only when a safe control lacks direct insertion capability. It snapshots bounded clipboard data and restores it only if no other writer changed the clipboard generation. Synthesized paste cannot confirm insertion; the result remains available for review.
+The paste fallback (`compatibilityPaste`, "Paste when Within can't type directly") is an explicit setting, off by default. With it on, the delivery method is chosen at capture and never changes afterwards (`PasteFallback`): a found field that can't take a direct write, or a Chromium field off the typing list, gets a paste; with no usable field (`noTextField`, `targetUnavailable`, `unknownSafety`), the app in front gets one if the same app and focused window are still in front, Secure Event Input is off and Within's own window isn't key. A paste never follows a tried write. `CompatibilityPaste` waits for modifiers, snapshots bounded clipboard data, writes the words marked transient and concealed with `.currentHostOnly` (no Universal Clipboard), presses the layout's Command-V key, and restores the clipboard when the field's length and selection confirm the words, or after 700 ms (a wait a cancel doesn't shorten), only if no other writer changed the clipboard. A confirmed paste counts as inserted; an unconfirmed one finishes as `pasted` (pill, History, Latest), never review. Nothing sent goes to review with its reason. Insert Last Dictation follows the same rules.
 
 ## Dependencies and integrity
 

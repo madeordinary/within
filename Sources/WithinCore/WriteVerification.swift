@@ -104,19 +104,21 @@ public enum InsertionSpacing {
 }
 
 /// Electron apps and Chromium browsers, recognized by the renderer helper every Chromium-based bundle ships:
-/// directly in Contents/Frameworks for Electron, inside the browser framework's Helpers folder otherwise.
+/// directly in Contents/Frameworks for Electron, inside the browser framework's Helpers folder otherwise. Most name it
+/// "<App> Helper (Renderer).app"; some drop "Helper", as the ChatGPT app's "Codex (Renderer).app" does.
 public enum ChromiumBundle {
+    static let rendererSuffix = " (Renderer).app"
     public static func contains(_ bundle: URL) -> Bool {
         let frameworks = bundle.appendingPathComponent("Contents/Frameworks")
         let files = FileManager.default
         func hasRenderer(_ folder: URL) -> Bool {
-            (try? files.contentsOfDirectory(atPath: folder.path))?.contains { $0.hasSuffix(" Helper (Renderer).app") } == true
+            (try? files.contentsOfDirectory(atPath: folder.path))?.contains { $0.hasSuffix(Self.rendererSuffix) } == true
         }
         var isFolder: ObjCBool = false
         guard files.fileExists(atPath: frameworks.path, isDirectory: &isFolder), isFolder.boolValue else { return false }
         // A Frameworks folder that exists but can't be read counts as Chromium, so writes into it are checked.
         guard let items = try? files.contentsOfDirectory(atPath: frameworks.path) else { return true }
-        if items.contains(where: { $0.hasSuffix(" Helper (Renderer).app") }) { return true }
+        if items.contains(where: { $0.hasSuffix(Self.rendererSuffix) }) { return true }
         return items.filter { $0.hasSuffix(".framework") }.contains { name in
             let framework = frameworks.appendingPathComponent(name)
             return hasRenderer(framework.appendingPathComponent("Helpers")) || hasRenderer(framework.appendingPathComponent("Versions/Current/Helpers"))

@@ -193,6 +193,9 @@ final class AppModel: ObservableObject {
     private var pendingCapture: PendingCapture? {
         didSet { updateTypingHint(); if pendingCapture == nil { stopInputWatch() } }
     }
+    /// With the paste fallback on and no usable field at the start: the app and window in front, which get a paste if
+    /// they're still in front when the words are ready.
+    private var pasteWithoutField: CompatibilityPaste.Destination? { didSet { updateTypingHint() } }
     private struct PendingCapture {
         let app: NSRunningApplication
         /// The app's focused window at the start: a field found later must be in it.
@@ -280,6 +283,8 @@ final class AppModel: ObservableObject {
     /// Settings → General, where the shortcut and its gesture live.
     var showGeneralSettings: (() -> Void)?
     var showModelSettings: (() -> Void)?
+    /// Settings → Privacy, where the paste fallback is switched on.
+    var showPrivacySettings: (() -> Void)?
     var showHistorySettings: (() -> Void)?
     var showDictionarySettings: (() -> Void)?
     var showAboutSettings: (() -> Void)?
@@ -311,6 +316,11 @@ final class AppModel: ObservableObject {
     }
     var targetName: String { target?.appName ?? "original app" }
     var canReturn: Bool { recoveryReason?.permitsReturn == true && target != nil && !returning && !insertingLast }
+    /// The words reached review because Within couldn't type there, and a paste would have gone instead.
+    var suggestsPasteFallback: Bool {
+        !compatibilityPaste && !isPracticeSession && phase == .recovery
+            && [.noTextField, .unsupported, .notAccepted, .unknownSafety].contains(recoveryReason)
+    }
     var isActive: Bool { phase == .preparing || phase == .recording }
     var hasActivePracticeSession: Bool { isPracticeSession && (isActive || phase == .transcribing) }
     var startsInPractice: Bool { practiceAreaIsActive?() == true }
@@ -656,7 +666,7 @@ final class AppModel: ObservableObject {
         // The pending words' field stays watched until they move, so a start that stops short still offers Return.
         let pendingTarget = holding ? target : nil
         if !holding { target?.stopObserving() }
-        target = nil; initialBlock = nil; pendingCapture = nil; blockedAppName = nil; forcedRecovery = nil
+        target = nil; initialBlock = nil; pendingCapture = nil; pasteWithoutField = nil; blockedAppName = nil; forcedRecovery = nil
         pasteChosenForSession = false
         fromHoldShortcut = fromShortcut && mode == .hold
         audioFlowing = false
@@ -671,7 +681,7 @@ final class AppModel: ObservableObject {
             switch result {
             case .success(let destination):
                 target = destination.target
-                pasteChosenForSession = compatibilityPaste && !destination.canReplaceSelection
+                pasteChosenForSession = choosesPaste(destination)
             case .failure(.unresponsive) where !waking:
                 target = pendingTarget; stopInputWatch()
                 message = "The app took too long to check the text field. Try again or use Practice in Within."
@@ -692,6 +702,11 @@ final class AppModel: ObservableObject {
                    AccessibilityTarget.focusError(of: front) == .noValue, let window = AccessibilityTarget.focusedWindow(of: front),
                    let deadline = ChromiumApps.wakeDeadline(front, window: Self.chromiumCaptureWindow), deadline > .now {
                     pendingCapture = PendingCapture(app: front, window: window, deadline: deadline)
+                }
+                // With the paste fallback on, the app in front can still get the words by paste, unless a field turns up.
+                if compatibilityPaste, let front, front.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+                   let reason = initialBlock, PasteFallback.allowsPasteWithoutField(after: reason) {
+                    pasteWithoutField = .init(app: front, window: pendingCapture?.window ?? AccessibilityTarget.focusedWindow(of: front))
                 }
             }
             if pendingCapture == nil { stopInputWatch() }
@@ -944,13 +959,19 @@ final class AppModel: ObservableObject {
         }
         pendingCapture = nil
         var proven: InsertionMemory?
+        var pasted: (unconfirmed: Bool, memory: InsertionMemory?, clipboardRestored: Bool)?
         if forcedRecovery != nil { trial.recover(.targetUnavailable) }
+        else if target == nil, let destination = pasteWithoutField, let reason = initialBlock, PasteFallback.allowsPasteWithoutField(after: reason),
+                trial.authorize(rechecked(evidence(for: destination))) {
+            let outcome = await CompatibilityPaste.perform(text: text, into: destination) { self.session.isCurrent(id) }
+            guard session.isCurrent(id), !Task.isCancelled else { return .canceled }
+            pasted = apply(outcome)
+        }
         else if let initialBlock { trial.recover(initialBlock) }
         else if pasteChosenForSession, let target, trial.authorize(rechecked(target.evidence(forCompatibilityPaste: true))) {
-            let detail = await CompatibilityPaste.perform(text: text, target: target) { self.session.isCurrent(id) }
+            let outcome = await CompatibilityPaste.perform(text: text, into: .init(target: target), continuing: continuation(for: target)) { self.session.isCurrent(id) }
             guard session.isCurrent(id), !Task.isCancelled else { return .canceled }
-            trial.completeWrite(confirmed: false)
-            forcedRecovery = detail
+            pasted = apply(outcome); proven = pasted?.memory
         }
         else if let target, trial.authorize(rechecked(target.evidence())) {
             let continuing = continuation(for: target)
@@ -966,15 +987,20 @@ final class AppModel: ObservableObject {
         // Stamped before history or recovery presentation, so it measures the write or the decision not to write.
         deliveryDiagnostics.mark(.delivered)
         if trial.phase == .inserted {
-            let app = target?.capturedAppName
+            // With no field, the app in front when the paste went is the one named.
+            let app = target?.capturedAppName ?? blockedAppName
+            let unconfirmed = pasted?.unconfirmed == true
             remember(proven, in: target)
             session.finish(id); releaseTarget()
-            message = Self.insertedMessage(changes: result.changes)
-            announce(result.changed ? "Dictation inserted. \(Self.changeSummary(result.changes))." : "Dictation inserted")
-            recordHistory(text, practice: isPracticeSession, app: app, outcome: .inserted, dictation: id)
+            message = unconfirmed ? Self.pastedMessage(app: app, changes: result.changes) : Self.insertedMessage(changes: result.changes)
+            if pasted?.clipboardRestored == false { message += " Within couldn’t put your previous clipboard back." }
+            let verb = unconfirmed ? "pasted" : "inserted"
+            announce(result.changed ? "Dictation \(verb). \(Self.changeSummary(result.changes))." : "Dictation \(verb)")
+            let place: HistoryOutcome = unconfirmed ? .pasted : .inserted
+            recordHistory(text, practice: isPracticeSession, app: app, outcome: place, dictation: id)
             if result.changed { keepLastDictationChange(original: result.original, changes: result.changes, sessionID: id) }
-            if !isPracticeSession { setRecentDictation(text, sessionID: id, app: app, outcome: .inserted); flashOutcome(.inserted) }
-            return .inserted
+            if !isPracticeSession { setRecentDictation(text, sessionID: id, app: app, outcome: place); flashOutcome(unconfirmed ? .pasted : .inserted) }
+            return unconfirmed ? .pasted : .inserted
         } else {
             lastInsertion = nil
             // The newest dictation is now the one waiting; Insert Last Dictation uses it until it's resolved.
@@ -1168,7 +1194,36 @@ final class AppModel: ObservableObject {
     }
     private func releaseTarget() {
         // The reason goes first, so clearing the wait can't briefly show or announce a warning.
-        initialBlock = nil; blockedAppName = nil; target?.stopObserving(); target = nil; pendingCapture = nil
+        initialBlock = nil; blockedAppName = nil; target?.stopObserving(); target = nil; pasteWithoutField = nil; pendingCapture = nil
+    }
+
+    /// Whether a field Within found gets a paste rather than a direct write, with the paste fallback on.
+    private func choosesPaste(_ found: (target: AccessibilityTarget, canReplaceSelection: Bool)) -> Bool {
+        compatibilityPaste && PasteFallback.pastesIntoField(canReplaceSelection: found.canReplaceSelection,
+                                                            checksWrites: found.target.checksWrites, typesInstead: found.target.typesInstead)
+    }
+
+    /// The trial's view of a paste with no field: permission, no secure input, the same app and window in front.
+    private func evidence(for destination: CompatibilityPaste.Destination) -> TargetEvidence {
+        switch destination.blockReason() {
+        case nil: TargetEvidence()
+        case .permissionRequired?: TargetEvidence(permissionGranted: false)
+        case .secureField?: TargetEvidence(secure: true)
+        default: TargetEvidence(focusChanged: true)
+        }
+    }
+
+    /// Maps a paste onto the trial. The words left Within once Command-V went; whether the field showed them decides
+    /// only the label, Pasted rather than Inserted. Nothing sent keeps the words for review, with the reason.
+    private func apply(_ outcome: CompatibilityPaste.Outcome) -> (unconfirmed: Bool, memory: InsertionMemory?, clipboardRestored: Bool) {
+        switch outcome {
+        case .pasted(_, let confirmed, let memory, let restored):
+            trial.completeWrite(confirmed: true)
+            return (!confirmed, memory, restored)
+        case .notSent(let detail):
+            trial.writeNotApplied(.notAccepted); forcedRecovery = detail
+            return (false, nil, true)
+        }
     }
 
     /// Maps a checked delivery onto the trial. Nothing written keeps the specific reason, so a focus change still offers Return.
@@ -1221,18 +1276,22 @@ final class AppModel: ObservableObject {
                 destination.target.stopObserving(); pendingCapture = nil; return false
             }
             target = destination.target
-            pasteChosenForSession = compatibilityPaste && !destination.canReplaceSelection
-            pendingCapture = nil; initialBlock = nil
+            pasteChosenForSession = choosesPaste(destination)
+            pendingCapture = nil; pasteWithoutField = nil; initialBlock = nil
         case .failure(.blocked(.secureField)):
             // As at the start: a protected field is never dictated into, so the recording stops.
+            pasteWithoutField = nil
             if duringRecording { cancel(reason: "Dictation is unavailable in protected fields. Recording canceled.", cause: .secureInput); return true }
             pendingCapture = nil
             return true
         case .failure(.blocked(.permissionRequired)):
-            initialBlock = .permissionRequired; pendingCapture = nil
+            initialBlock = .permissionRequired; pendingCapture = nil; pasteWithoutField = nil
         case .failure(.blocked(let reason)):
             // The tree is up and focus is on something else: the user's focus isn't in a text field.
-            if reason != .noTextField { initialBlock = reason; pendingCapture = nil }
+            if reason != .noTextField {
+                initialBlock = reason; pendingCapture = nil
+                if !PasteFallback.allowsPasteWithoutField(after: reason) { pasteWithoutField = nil }
+            }
         case .failure(.noFocus):
             break
         case .failure(.unresponsive):
@@ -1257,12 +1316,12 @@ final class AppModel: ObservableObject {
 
     private func updateTypingHint() {
         let hint: String?
-        if pendingCapture != nil || target != nil { hint = nil }
+        if pendingCapture != nil || target != nil || pasteWithoutField != nil { hint = nil }
         else {
             switch initialBlock {
             case nil: hint = nil
             // Says what happens to the words; the review page names the reason, such as missing Accessibility access.
-            default: hint = "Kept for review"
+            default: hint = Self.typingHintShown
             }
         }
         guard typingHint != hint else { return }
@@ -1271,16 +1330,18 @@ final class AppModel: ObservableObject {
         if hint != nil, phase == .recording, audioFlowing { announce(Self.typingHintSpoken) }
     }
     static let typingHintSpoken = "Within can’t type into this app. Your words will wait in Within."
+    /// Short enough for the pill beside the level bars and timer; the spoken and hover text says the rest.
+    static let typingHintShown = "Can’t type here"
 
     // MARK: Pill outcome
 
     /// What the pill shows for a moment after a dictation ends, so the result is clear without opening Within.
-    enum PillOutcome: Equatable { case inserted, review, noSpeech, failed, checkField, notInserted }
+    enum PillOutcome: Equatable { case inserted, pasted, review, noSpeech, failed, checkField, notInserted }
     @Published private(set) var pillOutcome: PillOutcome?
     private var pillOutcomeTask: Task<Void, Never>?
     /// Long enough to read; a result that needs attention stays a little longer.
     static func pillOutcomeDuration(_ outcome: PillOutcome) -> Duration {
-        outcome == .inserted || outcome == .noSpeech ? .milliseconds(1400) : .milliseconds(2400)
+        outcome == .inserted || outcome == .pasted || outcome == .noSpeech ? .milliseconds(1400) : .milliseconds(2400)
     }
     func flashOutcome(_ outcome: PillOutcome) {
         pillOutcomeTask?.cancel()
@@ -1365,8 +1426,9 @@ final class AppModel: ObservableObject {
     /// The chosen microphone's name for Home's one-line summary, as the picker names it.
     var microphoneName: String { selectedInputName == "System default" ? "System default microphone" : selectedInputName }
 
-    /// Writes the newest dictation into the field in front, through Accessibility as a dictation would, never the
-    /// clipboard. Words waiting for review are resolved as inserted once the write is confirmed.
+    /// Writes the newest dictation into the field in front, through Accessibility as a dictation would. With the paste
+    /// fallback on, it pastes where a dictation would. Words waiting for review are resolved once the write is confirmed
+    /// or the paste has gone.
     func insertLast() {
         guard canInsertLast else {
             if !insertingLast, !editingShortcut, activeCapture == .none, phase == .ready {
@@ -1381,31 +1443,57 @@ final class AppModel: ObservableObject {
         // The destination is the field in front at the moment of the request, captured and watched from now on, so a
         // later switch to another app or field stops the write. A Within panel holding the keyboard is never a target.
         let captured: Result<(target: AccessibilityTarget, canReplaceSelection: Bool), TargetError> =
-            NSApp.keyWindow == nil ? AccessibilityTarget.capture(budget: .milliseconds(400)) : .failure(.blocked(.noTextField))
-        let target: AccessibilityTarget
+            NSApp.keyWindow == nil ? AccessibilityTarget.capture(allowUnsupported: compatibilityPaste, budget: .milliseconds(400)) : .failure(.blocked(.noTextField))
+        let target: AccessibilityTarget?
+        var pasteDestination: CompatibilityPaste.Destination?
         switch captured {
-        case .success(let found): target = found.target
+        case .success(let found):
+            target = found.target
+            if choosesPaste(found) { pasteDestination = .init(target: found.target) }
         case .failure(let failure):
-            message = Self.insertLastRefusal(failure); announce(message); flashOutcome(.notInserted); return
+            // With the paste fallback on, the app in front gets a paste where no field could be checked, as a dictation would.
+            let reason: RecoveryReason? = switch failure { case .blocked(let reason): reason; case .noFocus: .noTextField; case .unresponsive: nil }
+            guard compatibilityPaste, NSApp.keyWindow == nil, let reason, PasteFallback.allowsPasteWithoutField(after: reason),
+                  let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
+                message = Self.insertLastRefusal(failure); announce(message); flashOutcome(.notInserted); return
+            }
+            target = nil
+            pasteDestination = .init(app: front, window: AccessibilityTarget.focusedWindow(of: front))
         }
+        let destinationApp = target?.application ?? pasteDestination?.app
         insertingLast = true; insertLastTarget = target; notify()
         let epoch = insertLastEpoch, historyEpoch = historyRemovalEpoch
         Task { [weak self] in
-            defer { target.stopObserving(); self?.insertLastTarget = nil }
+            defer { target?.stopObserving(); self?.insertLastTarget = nil }
             guard let self else { return }
             defer { insertingLast = false; notify() }
             let stillValid = { [weak self] () -> Bool in
                 guard let self, insertLastEpoch == epoch, activeCapture == .none, !editingShortcut else { return false }
                 // The keyboard must still be in that app: not in a Within panel, not in another app.
-                guard NSApp.keyWindow == nil,
-                      NSWorkspace.shared.frontmostApplication?.processIdentifier == target.application.processIdentifier else { return false }
+                guard NSApp.keyWindow == nil, let destinationApp,
+                      NSWorkspace.shared.frontmostApplication?.processIdentifier == destinationApp.processIdentifier else { return false }
                 return pendingID.map { self.session.isCurrent($0) && self.phase == .recovery } ?? true
             }
             guard stillValid() else { return }
-            let continuing = continuation(for: target)
-            let delivery = target.checksWrites ? await target.insertChecked(words, continuing: continuing, stillCurrent: stillValid)
+            let continuing = target.flatMap(continuation(for:))
+            let delivery: Delivery
+            // A paste the field didn't confirm has still gone: it resolves waiting words, labeled Pasted.
+            var pastedUnconfirmed = false, clipboardRestored = true
+            if let pasteDestination {
+                switch await CompatibilityPaste.perform(text: words, into: pasteDestination, continuing: continuing, stillCurrent: stillValid) {
+                case .pasted(let written, let confirmed, let memory, let restored):
+                    delivery = Delivery(outcome: .confirmed, written: written, memory: memory)
+                    pastedUnconfirmed = !confirmed; clipboardRestored = restored
+                case .notSent:
+                    delivery = Delivery(outcome: .notApplied(.notAccepted), written: words)
+                }
+            } else if let target {
+                delivery = target.checksWrites ? await target.insertChecked(words, continuing: continuing, stillCurrent: stillValid)
                                                : target.writeDirect(words, continuing: continuing)
-            let app = target.capturedAppName ?? "the app in front"
+            } else { return }
+            let place: HistoryOutcome = pastedUnconfirmed ? .pasted : .inserted
+            let appName = target?.capturedAppName ?? pasteDestination?.app.localizedName
+            let app = appName ?? "the app in front"
             // A lock or sleep during the write: what was written still resolves the waiting words, but nothing is
             // remembered, shown or announced afterwards.
             let boundaryPassed = insertLastEpoch != epoch
@@ -1414,7 +1502,7 @@ final class AppModel: ObservableObject {
                 guard let id = pendingID, session.isCurrent(id), phase == .recovery else { return }
                 if delivery.outcome == .confirmed {
                     clearResolved()
-                    if historyKept { resolveHistory(id, to: .inserted, text: words, app: target.capturedAppName, practice: false) }
+                    if historyKept { resolveHistory(id, to: place, text: words, app: appName, practice: false) }
                 } else if delivery.outcome == .uncertain {
                     trial.recover(.uncertainWrite); recoveryReason = .uncertainWrite
                     recoveryDetail = "Within couldn’t confirm these words arrived in \(app). They may already be there, so check before using them again."
@@ -1429,12 +1517,17 @@ final class AppModel: ObservableObject {
                     clearResolved()
                     // History deleted or cleared during the write stays that way, and so do the words it removed.
                     if historyKept {
-                        resolveHistory(id, to: .inserted, text: words, app: target.capturedAppName, practice: false)
+                        resolveHistory(id, to: place, text: words, app: appName, practice: false)
                         if let original { keepLastDictationChange(original: original, changes: changes, sessionID: id) }
-                        setRecentDictation(words, sessionID: id, app: target.capturedAppName, outcome: .inserted)
+                        setRecentDictation(words, sessionID: id, app: appName, outcome: place)
                     }
                 }
-                message = "Inserted into \(app)."; announce("Last dictation inserted"); flashOutcome(.inserted)
+                if pastedUnconfirmed {
+                    message = "Pasted into \(app)."; announce("Last dictation pasted"); flashOutcome(.pasted)
+                } else {
+                    message = "Inserted into \(app)."; announce("Last dictation inserted"); flashOutcome(.inserted)
+                }
+                if !clipboardRestored { message += " Within couldn’t put your previous clipboard back." }
             case .uncertain:
                 lastInsertion = nil
                 message = "Within couldn’t confirm the words arrived in \(app). Check the field before trying again."
@@ -1445,13 +1538,14 @@ final class AppModel: ObservableObject {
                 }
                 announce(message); flashOutcome(.checkField)
             case .notApplied:
-                message = "Within couldn’t type into \(app). Nothing was typed."; announce(message); flashOutcome(.notInserted)
+                message = pasteDestination == nil ? "Within couldn’t type into \(app). Nothing was typed." : "Within couldn’t paste into \(app). Nothing was pasted."
+                announce(message); flashOutcome(.notInserted)
             }
             notify()
         }
     }
 
-    /// Why nothing was typed, and what to do next. Nothing is ever pasted instead.
+    /// Why nothing was typed, and what to do next. With the paste fallback on, the reasons a paste could cover never get here.
     static func insertLastRefusal(_ failure: TargetError) -> String {
         switch failure {
         case .blocked(.secureField): "Within doesn’t type into protected fields."
@@ -1539,6 +1633,17 @@ final class AppModel: ObservableObject {
         setLastDictationChange(change)
     }
     static func count(_ number: Int, _ noun: String) -> String { "\(number) \(noun)\(number == 1 ? "" : "s")" }
+    /// A paste the field couldn't confirm: says where it went, so the person knows where to look.
+    static func pastedMessage(app: String?, changes: [DictionaryChange]) -> String {
+        let place = app.map { "Pasted into \($0)" } ?? "Pasted"
+        let spelled = changes.filter { !$0.isCleanup }.count, cleaned = changes.contains(where: \.isCleanup)
+        return switch (spelled, cleaned) {
+        case (0, false): "\(place). Microphone off."
+        case (0, true): "\(place) and cleaned up. Microphone off."
+        case (_, false): "\(place) with \(count(spelled, "dictionary change")). Microphone off."
+        default: "\(place) with \(count(spelled, "dictionary change")) and cleaned up. Microphone off."
+        }
+    }
     static func insertedMessage(changes: [DictionaryChange]) -> String {
         let spelled = changes.filter { !$0.isCleanup }.count, cleaned = changes.contains(where: \.isCleanup)
         return switch (spelled, cleaned) {
@@ -3073,8 +3178,17 @@ final class AppModel: ObservableObject {
             let id = session.begin()!; _ = session.recording(id); elapsed = 12; level = 0.45; audioFlowing = true
             // The pill's warning once Within knows it won't type into the app in front.
             initialBlock = ["recording-no-field": .noTextField, "recording-no-access": .permissionRequired,
-                            "recording-cant-type": .unknownSafety][state]
+                            "recording-cant-type": .unknownSafety, "recording-paste": .noTextField][state]
+            // With the paste fallback on, no field is no warning: the words will be pasted into the app in front.
+            if state == "recording-paste" { compatibilityPaste = true; pasteWithoutField = .init(app: .current, window: nil) }
         }
+        if state == "recovery-paste-suggested" {
+            // Review after Within found no field, with the paste fallback off: the page offers it.
+            let id = session.begin()!; _ = session.recover(DictionaryResult.finished("Can you summarize the thread for me?", cleanup: false, matcher: dictionaryMatcher), id: id)
+            recoveryReason = .noTextField; recoveryAppName = "ChatGPT"
+            recoveryDetail = "Within couldn’t find a text field in ChatGPT when you started. Click into the text box, then try again."
+        }
+        if state == "settings-privacy-paste" { compatibilityPaste = true }
         if state == "home-latest" {
             // Home after a cleaned-up insertion: the Latest card, its original transcription and today's History.
             insertLastShortcutEnabled = true; insertLastShortcutActive = true; cleanupEnabled = true
@@ -3086,7 +3200,7 @@ final class AppModel: ObservableObject {
             setLastDictationChange(LastDictationChange(sessionID: id, original: result.original, changes: result.changes, time: Date()))
         }
         // The pill's result for a moment after a dictation; no timer, so the render holds still.
-        if let outcome = ["pill-inserted": PillOutcome.inserted, "pill-review": .review, "pill-no-speech": .noSpeech, "pill-failed": .failed][state] {
+        if let outcome = ["pill-inserted": PillOutcome.inserted, "pill-pasted": .pasted, "pill-review": .review, "pill-no-speech": .noSpeech, "pill-failed": .failed][state] {
             pillOutcome = outcome
         }
         if meetings.isOpen {
