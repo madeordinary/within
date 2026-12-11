@@ -8,7 +8,7 @@
 <key>CFBundleIconFile</key><string>Within</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>0.1.0</string>
-<key>CFBundleVersion</key><string>30</string>
+<key>CFBundleVersion</key><string>31</string>
 <key>SUFeedURL</key><string>https://github.com/madeordinary/within/releases/latest/download/appcast.xml</string>
 <key>SUPublicEDKey</key><string>jqwZdZ+JliZEhs4wZdBjz4zd3D49BC9xIKwlWmKp+0E=</string>
 <key>SURequireSignedFeed</key><true/>
