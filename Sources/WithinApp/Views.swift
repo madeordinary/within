@@ -1037,7 +1037,7 @@ struct PillView: View {
         switch outcome {
         case .inserted: ("checkmark.circle.fill", "Inserted")
         case .pasted: ("doc.on.clipboard.fill", "Pasted")
-        case .review: ("tray.full.fill", "Words waiting for review")
+        case .review: ("tray.full.fill", "Not inserted · click to review")
         case .noSpeech: ("mic.slash", "No speech heard")
         case .failed: ("exclamationmark.triangle.fill", "Didn’t finish · open Within")
         case .checkField: ("questionmark.circle.fill", "Check the field")
@@ -1047,7 +1047,14 @@ struct PillView: View {
     var body: some View {
         if let outcome { outcomeBody(outcome) } else { recordingBody }
     }
-    private func outcomeBody(_ outcome: AppModel.PillOutcome) -> some View {
+    @ViewBuilder private func outcomeBody(_ outcome: AppModel.PillOutcome) -> some View {
+        if outcome == .review {
+            // The words weren't inserted and Within's window stays put; clicking the pill opens them.
+            Button { model.showRecovery?() } label: { outcomeLabel(outcome) }.buttonStyle(.plain)
+                .help("Open your words in Within").accessibilityLabel("Not inserted. Review your words")
+        } else { outcomeLabel(outcome) }
+    }
+    private func outcomeLabel(_ outcome: AppModel.PillOutcome) -> some View {
         let look = Self.outcomeLook(outcome)
         return HStack(spacing: 10) {
             Image(systemName: look.symbol).font(.system(size: 15, weight: .semibold))
@@ -1059,6 +1066,7 @@ struct PillView: View {
             .background(ink, in: Capsule())
             .overlay(Capsule().stroke(.white.opacity(0.1)))
             .environment(\.colorScheme, .dark)
+            .contentShape(Capsule())
             // VoiceOver already heard the result as an announcement.
             .accessibilityElement(children: .combine)
     }

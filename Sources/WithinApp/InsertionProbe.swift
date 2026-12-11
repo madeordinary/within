@@ -134,9 +134,7 @@ func insertionProbe() async {
                 report["clipboardRestoredReported"] = restored
                 if undoPaste, confirmed {
                     try? await Task.sleep(for: .milliseconds(150))
-                    let down = CGEvent(keyboardEventSource: nil, virtualKey: 6, keyDown: true), up = CGEvent(keyboardEventSource: nil, virtualKey: 6, keyDown: false)
-                    down?.flags = .maskCommand; up?.flags = .maskCommand
-                    down?.post(tap: .cghidEventTap); up?.post(tap: .cghidEventTap)
+                    CompatibilityPaste.commandShortcut(6)?.forEach { $0.post(tap: .cghidEventTap) }
                     report["undoSent"] = true
                 }
             case .notSent(let reason, let detail): report["outcome"] = "notSent"; report["notSentReason"] = reason.rawValue; report["notSentDetail"] = detail
@@ -145,6 +143,8 @@ func insertionProbe() async {
             // Compared in memory only; the report never holds clipboard contents.
             report["clipboardStringSame"] = board.string(forType: .string) == stringBefore
             report["clipboardTypesSame"] = (board.types ?? []) == typesBefore
+            // Nothing Within posted may leave a modifier looking held.
+            report["commandHeldAfter"] = CGEventSource.keyState(.hidSystemState, key: 55) || CGEventSource.flagsState(.hidSystemState).contains(.maskCommand)
             if let target = destination.target { report["after"] = describe(target.snapshot() ?? FieldSnapshot()) }
         } else { report["outcome"] = "noPaste" }
     }

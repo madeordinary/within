@@ -385,7 +385,8 @@ final class AppModel: ObservableObject {
         soundsEnabled = UserDefaults.standard.bool(forKey: "soundsEnabled")
         cleanupEnabled = UserDefaults.standard.bool(forKey: "cleanupEnabled")
         muteOutputWhileDictating = UserDefaults.standard.bool(forKey: "muteOutputWhileDictating")
-        compatibilityPaste = !preview && UserDefaults.standard.bool(forKey: Self.pasteFallbackKey)
+        // On unless the person turned it off (owner decision, Dec 11): builds 30–31 stored the key only when it was switched.
+        compatibilityPaste = !preview && (UserDefaults.standard.object(forKey: Self.pasteFallbackKey) as? Bool ?? true)
         insertLastShortcutEnabled = UserDefaults.standard.bool(forKey: "insertLastShortcut")
         mode = ActivationMode(rawValue: UserDefaults.standard.string(forKey: "activationMode") ?? "hold") ?? .hold
         dictationShortcut = .restored(from: UserDefaults.standard.data(forKey: "dictationShortcut"), legacyAlternate: UserDefaults.standard.bool(forKey: "alternateShortcut"))
@@ -1074,8 +1075,11 @@ final class AppModel: ObservableObject {
                 && [.noTextField, .unsupported, .notAccepted, .unknownSafety, .uncertainWrite].contains(recoveryReason)
             // Return writes directly, so a dictation planned as a paste doesn't offer it: Copy and Insert Last Dictation remain.
             if pasteChosenForSession { target?.stopObserving(); target = nil }
-            message = "Your words are here."; notify(); showRecovery?(); announce("Your dictation is ready for review")
-            if !isPracticeSession { flashOutcome(.review) }
+            message = "Your words are here."; notify()
+            // Like other dictation apps, a dictation into another app never pulls Within's window forward:
+            // the pill says the words weren't inserted, and a click on it (or Review in the menu bar) opens them.
+            if isPracticeSession { showRecovery?(); announce("Your dictation is ready for review") }
+            else { flashOutcome(.review); announce("Not inserted. Your words are saved in Within.") }
             return .recovery
         }
     }
@@ -1409,7 +1413,12 @@ final class AppModel: ObservableObject {
     private var pillOutcomeTask: Task<Void, Never>?
     /// Long enough to read; a result that needs attention stays a little longer.
     static func pillOutcomeDuration(_ outcome: PillOutcome) -> Duration {
-        outcome == .inserted || outcome == .pasted || outcome == .noSpeech ? .milliseconds(1400) : .milliseconds(2400)
+        switch outcome {
+        case .inserted, .pasted, .noSpeech: .milliseconds(1400)
+        // Long enough to click it.
+        case .review: .milliseconds(4000)
+        default: .milliseconds(2400)
+        }
     }
     func flashOutcome(_ outcome: PillOutcome) {
         pillOutcomeTask?.cancel()

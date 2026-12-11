@@ -152,6 +152,18 @@ final class CompatibilityPaste {
     /// Pastes the words with the key that types Command-V in the current layout, then restores the clipboard. The words
     /// are marked transient and concealed for clipboard managers that honor those markers, and kept off Universal
     /// Clipboard. Never presses Return or any other key.
+    /// Command, the key, the key's release, then Command's release. Posting only the key with a Command flag left the
+    /// window server believing Left Command was still held until the next real key: a later click became a ⌘-click,
+    /// and Within's own modifier shortcut saw another key down and wouldn't start (live probe on the Mac mini, Dec 11).
+    static func commandShortcut(_ key: CGKeyCode) -> [CGEvent]? {
+        let command: CGKeyCode = 55
+        guard let commandDown = CGEvent(keyboardEventSource: nil, virtualKey: command, keyDown: true),
+              let keyDown = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: true),
+              let keyUp = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: false),
+              let commandUp = CGEvent(keyboardEventSource: nil, virtualKey: command, keyDown: false) else { return nil }
+        commandDown.flags = .maskCommand; keyDown.flags = .maskCommand; keyUp.flags = .maskCommand; commandUp.flags = []
+        return [commandDown, keyDown, keyUp, commandUp]
+    }
     /// `sent` runs the moment Command-V goes: from then the paste can't be taken back.
     static func perform(text words: String, into destination: Destination, continuing memory: InsertionMemory? = nil,
                         stillCurrent: () -> Bool, sent: () -> Void = {}) async -> Outcome {
@@ -183,8 +195,7 @@ final class CompatibilityPaste {
         let text = InsertionSpacing.prefix(for: words, after: memory, now: before) + words
         guard stillCurrent(), !Task.isCancelled else { return .notSent(.focusChanged, "Canceled before paste. Your words are here.") }
         if let reason = destination.blockReason() { return .notSent(reason, Self.explanation(reason)) }
-        guard let down = CGEvent(keyboardEventSource: nil, virtualKey: pasteKey, keyDown: true),
-              let up = CGEvent(keyboardEventSource: nil, virtualKey: pasteKey, keyDown: false) else {
+        guard let keys = Self.commandShortcut(pasteKey) else {
             return .notSent(.notAccepted, "The paste action wasn’t available. Your words are here.")
         }
         let token = Data(UUID().uuidString.utf8)
@@ -235,8 +246,7 @@ final class CompatibilityPaste {
             return .notSent(.notAccepted, "Your clipboard changed before paste. Your words are here.")
         }
         let pressed = ContinuousClock.now
-        down.flags = .maskCommand; up.flags = .maskCommand
-        down.post(tap: .cghidEventTap); up.post(tap: .cghidEventTap)
+        keys.forEach { $0.post(tap: .cghidEventTap) }
         sent()
         // A paste counts as confirmed only when the field, with nothing selected before, grew by exactly the words: a caret
         // move alone could be an arrow key, and a replaced selection could be typing. Then the field has read the
