@@ -97,12 +97,12 @@ struct ShortcutRecorderView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var candidate: DictationShortcut?
     @State private var keysReleased = true
-    @State private var hint = "Press a key combination, or press and release Right Control."
+    @State private var hint = ShortcutCaptureNSView.defaultHint
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             Text("Choose your shortcut").font(.system(size: 24, weight: .semibold))
-            Text("Try Right Control, or a combination such as Control + Shift + Space. Dictation is paused while you choose.")
-                .font(.system(size: 13)).foregroundStyle(Palette.secondary)
+            Text("Try a key on the right side, such as Right Option, or a combination such as Control + Shift + Space. Dictation is paused while you choose.")
+                .font(.system(size: 13)).foregroundStyle(Palette.secondary).fixedSize(horizontal: false, vertical: true)
             VStack(spacing: 10) {
                 Text(candidate?.displayName ?? "Press your shortcut")
                     .font(.system(size: 22, weight: .medium, design: .monospaced))
@@ -117,8 +117,8 @@ struct ShortcutRecorderView: View {
                     candidate = binding; keysReleased = released
                     if let explanation { hint = explanation }
                 })
-            Text("Choose a key you don’t use for typing or another dictation app. Control, Right Option and Right Command can work alone. Left and right are separate choices.")
-                .font(.system(size: 12)).foregroundStyle(Palette.secondary)
+            Text("Pick a key you don’t type with and no other app uses, including other dictation apps. Left and right are separate keys, and most MacBook keyboards have no Right Control. If a key does nothing, hold it for a moment to see why.")
+                .font(.system(size: 12)).foregroundStyle(Palette.secondary).fixedSize(horizontal: false, vertical: true)
             if !model.shortcutMessage.isEmpty { Text(model.shortcutMessage).font(.system(size: 12)).foregroundStyle(Palette.warning) }
             HStack {
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -147,19 +147,47 @@ final class ShortcutCaptureNSView: NSView {
     private var keyIsDown = false
     private var invalidCombination = false
     private var lastAnnouncement: String?
+    private var released = true
+    /// While this field has keyboard focus in the key window, a timer reads whether each of the eight left and right
+    /// Shift, Control, Option and Command keys is held, to explain a key another app takes. Nothing else is read by it.
+    private var unseen = UnseenModifierDetector()
+    private var unseenTimer: Timer?
+    private var reportedUnseen: UInt16?
+    /// The key the visible warning names, kept apart from `reportedUnseen`, which only stops repeat announcements.
+    private var warningKey: UInt16?
+    private var windowObservers: [NSObjectProtocol] = []
+    static let defaultHint = "Press a key combination, or press and release one key such as Right Option."
+    static let defaultHelp = "Press Left Control, Right Control, Right Option or Right Command alone, or a combination containing Control or Command. Tab moves to the buttons. Click this box to record again."
     init(changed: @escaping (DictationShortcut?, Bool, String?) -> Void) {
         self.changed = changed; super.init(frame: .zero)
         setAccessibilityElement(true); setAccessibilityRole(.group)
         setAccessibilityLabel("Dictation shortcut recorder")
         setAccessibilityValue("Press your shortcut")
-        setAccessibilityHelp("Press Control, Right Option or Right Command alone, or a combination containing Control or Command. Tab moves to the buttons. Click this box to record again.")
+        setAccessibilityHelp(Self.defaultHelp)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with event: NSEvent) { window?.makeFirstResponder(self) }
-    override func becomeFirstResponder() -> Bool { needsDisplay = true; return true }
-    override func resignFirstResponder() -> Bool { needsDisplay = true; return true }
+    override func becomeFirstResponder() -> Bool {
+        needsDisplay = true
+        // Keys pressed while focus was on a button never reached this field, so don't wait for their release here.
+        resetGesture()
+        if !released { publish(released: true) }
+        DispatchQueue.main.async { [weak self] in self?.updatePolling() }
+        return true
+    }
+    override func resignFirstResponder() -> Bool {
+        needsDisplay = true
+        // Shift–Tab hands focus over with Shift still down, and its release goes to the button. Keep a finished choice usable.
+        resetGesture()
+        if !released { publish(released: true) }
+        DispatchQueue.main.async { [weak self] in self?.updatePolling() }
+        return true
+    }
+    private func resetGesture() {
+        sawKey = false; keyIsDown = false; modifierCandidate = nil; invalidCombination = false
+    }
     override func draw(_ dirtyRect: NSRect) {
         guard window?.firstResponder === self else { return }
         NSColor.keyboardFocusIndicatorColor.setStroke()
@@ -167,7 +195,10 @@ final class ShortcutCaptureNSView: NSView {
         ring.lineWidth = 3; ring.stroke()
     }
     private func publish(released: Bool, explanation: String? = nil) {
+        self.released = released
         let detail = released && candidate != nil ? "Shortcut selected. Click here or press another shortcut to change it." : explanation
+        // New text replaces a warning on screen, so VoiceOver's help goes back to the instructions too.
+        if detail != nil, warningKey != nil { warningKey = nil; setAccessibilityHelp(Self.defaultHelp) }
         changed(candidate, released, detail)
         let value = candidate?.accessibilityName ?? "No shortcut selected"
         setAccessibilityValue(value)
@@ -182,7 +213,48 @@ final class ShortcutCaptureNSView: NSView {
     }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if let window { DispatchQueue.main.async { [weak self, weak window] in if let self { window?.makeFirstResponder(self) } } }
+        windowObservers.forEach(NotificationCenter.default.removeObserver)
+        windowObservers = []
+        if let window {
+            DispatchQueue.main.async { [weak self, weak window] in if let self { window?.makeFirstResponder(self) } }
+            windowObservers = [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification].map {
+                NotificationCenter.default.addObserver(forName: $0, object: window, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.updatePolling() }
+                }
+            }
+        }
+        updatePolling()
+    }
+    /// Reads the keyboard only while this field has focus in the key window; otherwise its events go elsewhere by design.
+    private func updatePolling() {
+        let focused = window.map { $0.isKeyWindow && $0.firstResponder === self } ?? false
+        if focused, unseenTimer == nil {
+            unseen = UnseenModifierDetector(); reportedUnseen = nil
+            let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.checkKeyboard() } }
+            unseenTimer = timer; RunLoop.main.add(timer, forMode: .common)
+        } else if !focused, let timer = unseenTimer {
+            timer.invalidate(); unseenTimer = nil
+        }
+    }
+    private func checkKeyboard() {
+        guard let window, window.isKeyWindow, window.firstResponder === self else { updatePolling(); return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let held = Set(UnseenModifierDetector.watchedKeys.filter { CGEventSource.keyState(.hidSystemState, key: $0) })
+        guard let key = unseen.poll(held: held, at: now) else {
+            if held.isEmpty { reportedUnseen = nil }
+            return
+        }
+        guard key != reportedUnseen, let name = DictationShortcut.modifierName(for: key) else { return }
+        reportedUnseen = key; warningKey = key
+        // The attempt failed, so nothing from before stays ready to save behind the warning.
+        candidate = nil; resetGesture(); released = true
+        let message = "Within didn’t receive \(name). Another app, such as another dictation app, may be using it. Choose a different key, or change that app’s shortcut."
+        changed(nil, true, message)
+        setAccessibilityValue("No shortcut selected")
+        setAccessibilityHelp(message)
+        lastAnnouncement = message
+        NSAccessibility.post(element: self, notification: .announcementRequested,
+            userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue])
     }
     private func modifiers(_ event: NSEvent) -> UInt8 {
         ShortcutManager.modifiers(CGEventFlags(rawValue: UInt64(event.modifierFlags.rawValue)))
@@ -220,6 +292,13 @@ final class ShortcutCaptureNSView: NSView {
         if released { sawKey = false; modifierCandidate = nil; invalidCombination = false }
     }
     override func flagsChanged(with event: NSEvent) {
+        unseen.received(event.keyCode, down: ShortcutManager.modifierIsDown(keyCode: event.keyCode, eventFlags: event.modifierFlags.rawValue))
+        if event.keyCode == warningKey {
+            // The key arrived after all, so the warning no longer applies.
+            warningKey = nil; reportedUnseen = nil
+            setAccessibilityHelp(Self.defaultHelp)
+            changed(candidate, released, Self.defaultHint)
+        }
         if event.keyCode == 63 || event.keyCode == 57 {
             candidate = nil; modifierCandidate = nil; invalidCombination = true
             publish(released: false, explanation: "Fn/Globe and Caps Lock aren’t supported here. Choose another key.")

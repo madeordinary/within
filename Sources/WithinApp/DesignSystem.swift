@@ -245,9 +245,25 @@ struct PermissionRow: View {
     }
 }
 
+/// A native disclosure whose whole label row also opens and closes it. On macOS, DisclosureGroup otherwise answers
+/// only clicks on its small arrow, which makes a row that looks clickable feel broken. The arrow keeps the system's
+/// keyboard focus and VoiceOver disclosure behavior; the label only widens the mouse target.
+struct WithinDisclosure<Header: View, Content: View>: View {
+    @Binding var isExpanded: Bool
+    @ViewBuilder var header: () -> Header
+    @ViewBuilder var content: () -> Content
+    var body: some View {
+        DisclosureGroup(isExpanded: $isExpanded) { content() } label: {
+            header().frame(maxWidth: .infinity, minHeight: 28, alignment: .leading).contentShape(Rectangle())
+                .onTapGesture { withAnimation(.easeOut(duration: 0.15)) { isExpanded.toggle() } }
+        }
+    }
+}
+
 struct ModelPanel: View {
     @ObservedObject var model: AppModel
     @State private var showingRemove = false
+    @State private var showingDetails = false
     var allowRemoval = true
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -274,14 +290,16 @@ struct ModelPanel: View {
                     .accessibilityHint(model.meetings.isOpen ? AppModel.meetingModelRefusal : "")
                 if model.meetings.isOpen { meetingReason(AppModel.meetingModelRefusal) }
             }
-            DisclosureGroup("Model details & licenses") {
+            WithinDisclosure(isExpanded: $showingDetails) {
+                Text("Model details & licenses").font(.system(size: 12))
+            } content: {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Parakeet TDT 0.6B v3 · used for English\n632 MB · CC BY 4.0\nCore ML conversion by Fluid Inference")
                     Text("Stored in ~/Library/Application Support/Within/Models")
                     Link("Model source & attribution ↗", destination: URL(string: "https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v3-coreml")!).foregroundStyle(Palette.accent)
                     Text("Opening the link connects to Hugging Face in your browser.")
                 }.font(.system(size: 11)).foregroundStyle(Palette.secondary).padding(.top, 8)
-            }.font(.system(size: 12))
+            }
         }.confirmationDialog("Remove the local speech model?", isPresented: $showingRemove) {
             Button("Remove model", role: .destructive, action: model.removeModel)
             Button("Keep model", role: .cancel) {}

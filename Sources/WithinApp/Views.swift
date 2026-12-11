@@ -289,10 +289,10 @@ struct MainView: View {
                     if !needsSetup || model.historyRetention != nil {
                         HomeHistorySummary(model: model, showHistory: showHistory, openSettings: { model.showHistorySettings?() })
                     }
-                    DisclosureGroup(isExpanded: Binding(get: { practiceExpanded }, set: togglePractice)) {
-                        PracticeView(model: model, embedded: true).padding(.top, 14)
-                    } label: {
+                    WithinDisclosure(isExpanded: Binding(get: { practiceExpanded }, set: togglePractice)) {
                         Label("Try dictation here", systemImage: "mic").font(.system(size: 13, weight: .semibold))
+                    } content: {
+                        PracticeView(model: model, embedded: true).padding(.top, 14)
                     }.withinSurface(padding: 14).id("practice")
                 }.padding(.horizontal, 32).padding(.top, 30).padding(.bottom, 16)
             }

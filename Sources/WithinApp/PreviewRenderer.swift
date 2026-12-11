@@ -178,7 +178,7 @@ func renderPreviews(to directory: URL) throws {
                 let shortcutPreview = AppModel(manifest: manifest, base: directory.appendingPathComponent("unused"), preview: true)
                 shortcutPreview.configurePreview("ready"); shortcutPreview.chooseShortcut(.rightControl)
                 try render("within-shortcut-right-control\(dark ? "-dark" : "")", view: SetupView(model: shortcutPreview, step: .constant(3)), size: NSSize(width: 540, height: 650), dark: dark)
-                try render("within-shortcut-recorder\(dark ? "-dark" : "")", view: ShortcutRecorderView(model: shortcutPreview), size: NSSize(width: 486, height: 430), dark: dark)
+                try render("within-shortcut-recorder\(dark ? "-dark" : "")", view: ShortcutRecorderView(model: shortcutPreview), size: NSSize(width: 486, height: 480), dark: dark)
             }
             if state == "setup" || state == "missing-input" {
                 try render("within-setup-microphone-\(state)\(dark ? "-dark" : "")", view: SetupView(model: model, step: .constant(1)), size: NSSize(width: 540, height: 600), dark: dark)

@@ -126,4 +126,67 @@ final class ShortcutTests: XCTestCase {
         XCTAssertNil(gesture.poll(chordHeld: false))
         XCTAssertEqual(gesture.down(mode: .toggle, isActive: true), .stop)
     }
+
+    func testUnseenModifierIsReportedOnlyAfterTheGraceAndWithoutAnEvent() {
+        var detector = UnseenModifierDetector()
+        XCTAssertNil(detector.poll(held: [], at: 0))
+        XCTAssertNil(detector.poll(held: [62], at: 0.05))
+        XCTAssertNil(detector.poll(held: [62], at: 0.15))
+        XCTAssertNil(detector.poll(held: [62], at: 0.25))
+        XCTAssertEqual(detector.poll(held: [62], at: 0.31), 62)
+        XCTAssertNil(detector.poll(held: [], at: 0.4))
+    }
+
+    func testAGapBetweenReadingsRestartsTheWait() {
+        var detector = UnseenModifierDetector()
+        XCTAssertNil(detector.poll(held: [], at: 0))
+        XCTAssertNil(detector.poll(held: [61], at: 0.05))
+        // The main thread stalled: the queued event may still arrive, so the wait starts over.
+        XCTAssertNil(detector.poll(held: [61], at: 0.45))
+        detector.received(61, down: true)
+        XCTAssertNil(detector.poll(held: [61], at: 0.5))
+        XCTAssertNil(detector.poll(held: [61], at: 1.0))
+    }
+
+    func testASwallowedSecondPressIsReportedEvenWithoutAReadingBetweenPresses() {
+        var detector = UnseenModifierDetector()
+        XCTAssertNil(detector.poll(held: [], at: 0))
+        detector.received(61, down: true)
+        detector.received(61, down: false)
+        // The second press arrives before any reading saw the key up, and its events never reach the recorder.
+        XCTAssertNil(detector.poll(held: [61], at: 0.05))
+        XCTAssertNil(detector.poll(held: [61], at: 0.15))
+        XCTAssertNil(detector.poll(held: [61], at: 0.25))
+        XCTAssertEqual(detector.poll(held: [61], at: 0.35), 61)
+    }
+
+    func testDeliveredModifierIsNeverReported() {
+        var detector = UnseenModifierDetector()
+        XCTAssertNil(detector.poll(held: [], at: 0))
+        detector.received(61, down: true)
+        for step in 1...20 { XCTAssertNil(detector.poll(held: [61], at: Double(step) * 0.05)) }
+        // A later press of the same key starts over.
+        XCTAssertNil(detector.poll(held: [], at: 1.05))
+        for step in 22...26 { XCTAssertNil(detector.poll(held: [61], at: Double(step) * 0.05)) }
+        XCTAssertEqual(detector.poll(held: [61], at: 1.4), 61)
+    }
+
+    func testADeliveredReleaseOfAKeyHeldAtOpeningCountsAsSeenUp() {
+        var detector = UnseenModifierDetector()
+        XCTAssertNil(detector.poll(held: [61], at: 0))
+        detector.received(61, down: false)
+        // A swallowed second press before any reading saw the key up is still reported.
+        XCTAssertNil(detector.poll(held: [61], at: 0.05))
+        XCTAssertNil(detector.poll(held: [61], at: 0.15))
+        XCTAssertNil(detector.poll(held: [61], at: 0.25))
+        XCTAssertEqual(detector.poll(held: [61], at: 0.35), 61)
+    }
+
+    func testKeyHeldWhenTheRecorderOpensIsIgnored() {
+        var detector = UnseenModifierDetector()
+        for step in 0...10 { XCTAssertNil(detector.poll(held: [62], at: Double(step) * 0.05)) }
+        XCTAssertNil(detector.poll(held: [], at: 0.55))
+        for step in 12...16 { XCTAssertNil(detector.poll(held: [62], at: Double(step) * 0.05)) }
+        XCTAssertEqual(detector.poll(held: [62], at: 0.9), 62)
+    }
 }

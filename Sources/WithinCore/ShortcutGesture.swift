@@ -107,3 +107,38 @@ public struct ShortcutGesture {
         return up()
     }
 }
+
+/// Notices a modifier key that the keyboard reports as held while the shortcut recorder received no event for it.
+/// Another app, often another dictation app, may then be taking the key before Within can see it.
+/// Only keys seen released first count, so a key already held when the recorder opened is never reported,
+/// and a gap between readings (a busy main thread) restarts the wait, so a late event isn't mistaken for a taken key.
+public struct UnseenModifierDetector {
+    public static let watchedKeys: [UInt16] = [54, 55, 56, 58, 59, 60, 61, 62]
+    private var seenUp: Set<UInt16> = []
+    private var heldSince: [UInt16: TimeInterval] = [:]
+    private var delivered: Set<UInt16> = []
+    private var lastPoll: TimeInterval?
+    public init() {}
+    /// An event for this key reached the recorder. A release clears the press, so a quick second press is judged on its own.
+    public mutating func received(_ keyCode: UInt16, down: Bool) {
+        heldSince[keyCode] = nil
+        if down { delivered.insert(keyCode) } else { delivered.remove(keyCode); seenUp.insert(keyCode) }
+    }
+    /// One reading of the keyboard. Returns a key held for at least `grace` of steady readings whose press never arrived.
+    public mutating func poll(held: Set<UInt16>, at now: TimeInterval, grace: TimeInterval = 0.25, maxGap: TimeInterval = 0.15) -> UInt16? {
+        if let lastPoll, now - lastPoll > maxGap { heldSince.removeAll() }
+        lastPoll = now
+        var unseen: UInt16?
+        for key in Self.watchedKeys {
+            guard held.contains(key) else {
+                seenUp.insert(key); heldSince[key] = nil; delivered.remove(key)
+                continue
+            }
+            guard seenUp.contains(key), !delivered.contains(key) else { continue }
+            let since = heldSince[key] ?? now
+            heldSince[key] = since
+            if unseen == nil && now - since >= grace { unseen = key }
+        }
+        return unseen
+    }
+}
