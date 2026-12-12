@@ -10,6 +10,8 @@ import WithinCore
 /// `paste` runs the paste fallback's decision and paste as dictation would with the setting on, with a fixed marker;
 /// `paste-undo` then presses Command-Z once, only if the field confirmed the paste. The report says whether the
 /// clipboard's string and types came back, never what they are.
+/// `release-command` posts only a Command press and release, then reports whether Command still looks held: it clears a
+/// Command that builds 30–31 left latched in the window server after a paste, on a Mac where no one is at the keyboard.
 @MainActor
 func insertionProbe() async {
     let args = CommandLine.arguments
@@ -28,6 +30,18 @@ func insertionProbe() async {
         _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
     }
     try? await Task.sleep(for: .seconds(delay))
+    if args.count > index + 3, args[index + 3] == "release-command" {
+        func held() -> Bool { CGEventSource.keyState(.hidSystemState, key: 55) || CGEventSource.flagsState(.hidSystemState).contains(.maskCommand) }
+        var report: [String: Any] = ["probe": "release-command", "trusted": AXIsProcessTrusted(), "commandHeldBefore": held()]
+        if let down = CGEvent(keyboardEventSource: nil, virtualKey: 55, keyDown: true),
+           let up = CGEvent(keyboardEventSource: nil, virtualKey: 55, keyDown: false) {
+            down.flags = .maskCommand; up.flags = []
+            down.post(tap: .cghidEventTap); up.post(tap: .cghidEventTap)
+        }
+        try? await Task.sleep(for: .milliseconds(200))
+        report["commandHeldAfter"] = held()
+        do { try writeReport(report, to: output); exit(0) } catch { exit(1) }
+    }
     let clock = ContinuousClock(), started = clock.now
     func milliseconds() -> Int { Int(started.duration(to: clock.now) / .milliseconds(1)) }
     var report: [String: Any] = ["probe": "insertion", "trusted": AXIsProcessTrusted(), "write": write, "type": typeMode, "paste": pasteMode,
