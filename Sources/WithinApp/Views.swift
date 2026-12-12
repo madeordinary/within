@@ -650,6 +650,7 @@ struct SetupView: View {
     @Binding var step: Int
     @State private var pendingHistoryChoice: HistoryRetention?
     @State private var pendingHistoryRemoval = 0
+    @State private var historyUnreadable = false
     private let steps = ["Welcome", "Microphone", "Local speech", "Shortcut", "Choices"]
     private var lastStep: Int { steps.count - 1 }
     /// Shows Off until the person picks a period. Picking one applies it at once, as in Settings; finishing records
@@ -729,6 +730,10 @@ struct SetupView: View {
                             Text("Find and copy past dictations later. History stays on this Mac, is left out of Time Machine backups and is never uploaded.")
                                 .font(.system(size: 12)).foregroundStyle(Palette.secondary).fixedSize(horizontal: false, vertical: true)
                             HistoryRetentionPicker(selection: Binding(get: { chosenHistory }, set: requestHistoryChoice))
+                            if historyUnreadable {
+                                Text(AppModel.unreadableHistory).font(.system(size: 12)).foregroundStyle(Palette.warning)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                             Text(chosenHistory.keepsHistory ? (model.historyNeedsReconfirmation ? "Within keeps the words you insert or copy. Practice, canceled and discarded words aren’t kept." : "Within keeps the words you insert or copy, and words waiting for review, with the name of the app they were meant for. Discarded, practice and canceled words aren’t kept.") : "Nothing will be saved.")
                                 .font(.system(size: 12)).foregroundStyle(Palette.secondary)
                         }.withinSurface()
@@ -788,7 +793,9 @@ struct SetupView: View {
     private func requestHistoryChoice(_ retention: HistoryRetention) {
         // Re-tapping the value already shown (Off while nothing was chosen) changes nothing.
         guard retention != chosenHistory else { return }
-        model.loadHistoryBeforeFirstChoice()
+        // A file an earlier install left that can't be read isn't empty: nothing is chosen, so nothing in it is replaced.
+        historyUnreadable = !model.prepareFirstHistoryChoice()
+        if historyUnreadable { model.announce("Within couldn’t read your earlier history. Nothing changed."); return }
         let removal = model.historyRemovalCount(for: retention)
         if removal > 0 { pendingHistoryRemoval = removal; pendingHistoryChoice = retention } else { model.chooseHistoryRetention(retention) }
     }
@@ -1038,6 +1045,7 @@ struct PillView: View {
         case .inserted: ("checkmark.circle.fill", "Inserted")
         case .pasted: ("doc.on.clipboard.fill", "Pasted")
         case .review: ("tray.full.fill", "Not inserted · click to review")
+        case .uncertain: ("questionmark.circle.fill", "Check the field · click to review")
         case .noSpeech: ("mic.slash", "No speech heard")
         case .failed: ("exclamationmark.triangle.fill", "Didn’t finish · open Within")
         case .checkField: ("questionmark.circle.fill", "Check the field")
@@ -1048,10 +1056,11 @@ struct PillView: View {
         if let outcome { outcomeBody(outcome) } else { recordingBody }
     }
     @ViewBuilder private func outcomeBody(_ outcome: AppModel.PillOutcome) -> some View {
-        if outcome == .review {
-            // The words weren't inserted and Within's window stays put; clicking the pill opens them.
+        if outcome == .review || outcome == .uncertain {
+            // The words are waiting and Within's window stays put; clicking the pill opens them.
             Button { model.showRecovery?() } label: { outcomeLabel(outcome) }.buttonStyle(.plain)
-                .help("Open your words in Within").accessibilityLabel("Not inserted. Review your words")
+                .help("Open your words in Within")
+                .accessibilityLabel(outcome == .review ? "Not inserted. Review your words" : "Check the field. Review your words")
         } else { outcomeLabel(outcome) }
     }
     private func outcomeLabel(_ outcome: AppModel.PillOutcome) -> some View {

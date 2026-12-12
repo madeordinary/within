@@ -106,6 +106,11 @@ public struct ShortcutGesture {
         guard !chordHeld else { return nil }
         return up()
     }
+    /// A toggle press whose release macOS never delivered: once the chord is up, forget it, so the next press stops
+    /// the recording instead of being taken for a repeat. Nothing starts or stops here.
+    public mutating func clearMissedToggleRelease(chordHeld: Bool) {
+        if heldMode == .toggle, !chordHeld { heldMode = nil }
+    }
 }
 
 /// Notices a modifier key that the keyboard reports as held while the shortcut recorder received no event for it.

@@ -132,6 +132,11 @@ func insertionProbe() async {
             case .pasted(_, let confirmed, let memory, let restored):
                 report["outcome"] = "pasted"; report["confirmed"] = confirmed; report["memory"] = memory != nil
                 report["clipboardRestoredReported"] = restored
+                if let timing = CompatibilityPaste.lastTiming {
+                    report["readBeforePress"] = timing.readBeforePress
+                    report["readAfterPressMs"] = timing.readAfterPressMs ?? NSNull()
+                    report["clipboardBackAfterMs"] = timing.restoredAfterMs
+                }
                 if undoPaste, confirmed {
                     try? await Task.sleep(for: .milliseconds(150))
                     CompatibilityPaste.commandShortcut(6)?.forEach { $0.post(tap: .cghidEventTap) }

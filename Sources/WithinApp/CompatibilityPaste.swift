@@ -6,7 +6,9 @@ import WithinCore
 final class CompatibilityPaste {
     struct SavedItem { let representations: [(NSPasteboard.PasteboardType, Data)] }
     enum Failure: Error { case cannotPreserve, changed, writeFailed }
-    struct Snapshot { let items: [SavedItem]; let changeCount: Int }
+    /// `isPrivate`: the clipboard held content marked concealed or transient, such as a copied password. It is never
+    /// read, and after the paste the clipboard is cleared rather than given it back.
+    struct Snapshot { let items: [SavedItem]; let changeCount: Int; var isPrivate = false }
     static let transient = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
     static let concealed = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
 
@@ -14,6 +16,10 @@ final class CompatibilityPaste {
         let changeCount = board.changeCount
         // Nil is a read error, not an empty clipboard: clearing it would lose what's there.
         guard let original = board.pasteboardItems else { throw Failure.cannotPreserve }
+        if PasteFallback.clipboardIsPrivate(types: original.flatMap { $0.types.map(\.rawValue) } + (board.types ?? []).map(\.rawValue)) {
+            guard board.changeCount == changeCount else { throw Failure.changed }
+            return Snapshot(items: [], changeCount: changeCount, isPrivate: true)
+        }
         guard original.count <= 128 else { throw Failure.cannotPreserve }
         var bytes = 0
         var items: [SavedItem] = []
@@ -32,17 +38,21 @@ final class CompatibilityPaste {
         return Snapshot(items: items, changeCount: changeCount)
     }
 
+    /// False when the previous clipboard couldn't be put back whole.
     static func restore(_ snapshot: Snapshot, to board: NSPasteboard, lease: ClipboardLease) -> Bool {
         guard lease.mayRestore(currentChangeCount: board.changeCount) else { return true } // Respect a newer copy.
         // For this Mac only: whether the previous contents could go to other devices isn't known, so they don't.
         let clearCount = board.prepareForNewContents(with: .currentHostOnly)
+        // A private clipboard stays cleared: putting a password back would outlast the clear its app scheduled.
+        guard !snapshot.isPrivate else { return true }
+        var whole = true
         let items = snapshot.items.map { saved -> NSPasteboardItem in
             let item = NSPasteboardItem()
-            for (type, data) in saved.representations { item.setData(data, forType: type) }
+            for (type, data) in saved.representations where !item.setData(data, forType: type) { whole = false }
             return item
         }
         guard board.changeCount == clearCount else { return true }
-        return items.isEmpty || board.writeObjects(items)
+        return (items.isEmpty || board.writeObjects(items)) && whole
     }
 
     /// The key that types "v" with Command held in the current keyboard layout: key code 9 on QWERTY, 47 on Dvorak,
@@ -108,6 +118,14 @@ final class CompatibilityPaste {
             return AccessibilityTarget.pasteBlockWithoutField(in: app)
         }
 
+        /// One quick read of what's focused, right before Command-V: the same window, and with a field, the same field.
+        /// A slow check before it can't then let a click into another field take the words.
+        func focusStillSame() -> Bool {
+            if let target { return target.focusUnchanged() }
+            guard let window, let now = AccessibilityTarget.focusedWindow(of: app) else { return false }
+            return CFEqual(now, window)
+        }
+
         /// The checks with no Accessibility request, repeated right before Command-V goes.
         func quickBlockReason() -> RecoveryReason? {
             if IsSecureEventInputEnabled() { return .secureField }
@@ -145,9 +163,20 @@ final class CompatibilityPaste {
     /// Marks the item Within stages, so it can tell its own item from a copy made meanwhile.
     static let marker = NSPasteboard.PasteboardType("com.madeordinary.within.paste")
 
-    /// How long an app gets to read the clipboard before Within puts the previous contents back, unless the field shows
-    /// the words sooner. A preview value still to check across apps; a slow reader would paste the old contents.
+    /// How long the field gets to show the words, when Within can see it. When it can't, the previous clipboard goes back
+    /// once the app has read the words (`PasteReadWait`).
     static let readWindow = Duration.milliseconds(700)
+    /// Content-free timing of the last paste, for the insertion probe: whether an app read the words before or after
+    /// Command-V, and when the previous clipboard went back.
+    struct Timing { let readBeforePress: Bool; let readAfterPressMs: Int?; let restoredAfterMs: Int }
+    private(set) static var lastTiming: Timing?
+    /// Any key besides Caps Lock held right now: a modifier, or the paste key itself.
+    static func keysHeld(pasteKey: CGKeyCode) -> Bool {
+        let modifiers: CGEventFlags = [.maskShift, .maskControl, .maskAlternate, .maskCommand, .maskSecondaryFn]
+        return !CGEventSource.flagsState(.combinedSessionState).intersection(modifiers).isEmpty
+            || !CGEventSource.flagsState(.hidSystemState).intersection(modifiers).isEmpty
+            || CGEventSource.keyState(.hidSystemState, key: pasteKey)
+    }
 
     /// Pastes the words with the key that types Command-V in the current layout, then restores the clipboard. The words
     /// are marked transient and concealed for clipboard managers that honor those markers, and kept off Universal
@@ -200,7 +229,12 @@ final class CompatibilityPaste {
         }
         let token = Data(UUID().uuidString.utf8)
         let item = NSPasteboardItem()
-        item.setString(text, forType: .string); item.setData(Data(), forType: transient); item.setData(Data(), forType: concealed)
+        // The words are handed over only when an app asks for them, so Within knows when the paste has read them.
+        let offered = OfferedWords(text)
+        guard item.setDataProvider(offered, forTypes: [.string]) else {
+            return .notSent(.notAccepted, "Within couldn’t put your words on the clipboard. Your words are here.")
+        }
+        item.setData(Data(), forType: transient); item.setData(Data(), forType: concealed)
         item.setData(token, forType: marker)
         // Compared right before clearing, so a copy made while Within checked the app isn't erased.
         guard board.changeCount == saved.changeCount else { return .notSent(.notAccepted, "Your clipboard changed before paste. Your words are here.") }
@@ -209,6 +243,11 @@ final class CompatibilityPaste {
         let lease = ClipboardLease(ownedChangeCount: clearCount)
         // Only Within's own item, unchanged since: a copy made in between is another app's and is left alone.
         let staged = { board.changeCount == clearCount && board.data(forType: marker) == token }
+        // Nothing went: the previous clipboard goes back, and the reason says so if it couldn't.
+        func notSent(_ reason: RecoveryReason, _ detail: String) -> Outcome {
+            let back = restore(saved, to: board, lease: lease)
+            return .notSent(reason, back ? detail : detail + " " + AppModel.clipboardNotRestored)
+        }
         guard board.writeObjects([item]), staged() else {
             _ = restore(saved, to: board, lease: lease)
             return .notSent(.notAccepted, "Within couldn’t put your words on the clipboard. Check your clipboard; your words are here.")
@@ -216,50 +255,41 @@ final class CompatibilityPaste {
         // From here the previous clipboard is out until restored; quitting waits for it.
         restoring += 1
         defer { finishRestoring() }
-        guard stillCurrent(), !Task.isCancelled else {
-            _ = restore(saved, to: board, lease: lease)
-            return .notSent(.focusChanged, "Canceled before paste. Your words are here.")
-        }
-        if let reason = destination.blockReason() {
-            _ = restore(saved, to: board, lease: lease)
-            return .notSent(reason, Self.explanation(reason))
-        }
+        guard stillCurrent(), !Task.isCancelled else { return notSent(.focusChanged, "Canceled before paste. Your words are here.") }
+        if let reason = destination.blockReason() { return notSent(reason, Self.explanation(reason)) }
+        // What's focused, read once more after the slower checks: a click into another field meanwhile stops the paste.
+        guard destination.focusStillSame() else { return notSent(.focusChanged, Self.explanation(.focusChanged)) }
         // The layout can change while the clipboard is prepared: the key must still type V, right before it's pressed.
-        guard commandVKeyCode() == pasteKey else {
-            _ = restore(saved, to: board, lease: lease)
-            return .notSent(.notAccepted, "Your keyboard layout changed before paste. Your words are here.")
-        }
+        guard commandVKeyCode() == pasteKey else { return notSent(.notAccepted, "Your keyboard layout changed before paste. Your words are here.") }
         // The last checks, with no Accessibility request between them and the key: the same app in front, no protected
         // input, and Within's own item still on the clipboard.
-        if let reason = destination.quickBlockReason() {
-            _ = restore(saved, to: board, lease: lease)
-            return .notSent(reason, Self.explanation(reason))
-        }
+        if let reason = destination.quickBlockReason() { return notSent(reason, Self.explanation(reason)) }
         // Escape held right now means the person is canceling: nothing goes.
-        if CGEventSource.keyState(.combinedSessionState, key: 53) {
-            _ = restore(saved, to: board, lease: lease)
-            return .notSent(.focusChanged, "Canceled before paste. Your words are here.")
-        }
-        guard staged() else {
-            // The marker may only have been slow to read: restoration still checks that the item is Within's own.
-            _ = restore(saved, to: board, lease: lease)
-            return .notSent(.notAccepted, "Your clipboard changed before paste. Your words are here.")
-        }
+        if CGEventSource.keyState(.combinedSessionState, key: 53) { return notSent(.focusChanged, "Canceled before paste. Your words are here.") }
+        // A key pressed during the checks would join Command-V, and Within's own Command release would cut a held Command short.
+        if Self.keysHeld(pasteKey: pasteKey) { return notSent(.notAccepted, "A key was pressed just before paste, so Within didn’t paste. Your words are here.") }
+        // The marker may only have been slow to read: restoration still checks that the item is Within's own.
+        guard staged() else { return notSent(.notAccepted, "Your clipboard changed before paste. Your words are here.") }
         let pressed = ContinuousClock.now
         keys.forEach { $0.post(tap: .cghidEventTap) }
         sent()
         // A paste counts as confirmed only when the field, with nothing selected before, grew by exactly the words: a caret
         // move alone could be an arrow key, and a replaced selection could be typing. Then the field has read the
-        // clipboard, so it can be restored at once; otherwise the app gets the whole read window, even if the dictation
-        // is canceled meanwhile.
+        // clipboard, so it can be restored at once; otherwise the clipboard goes back once an app has read the words, or
+        // after the longest wait, even if the dictation is canceled meanwhile.
         var confirmed = false, proven: InsertionMemory?
         if let target = destination.target, let before, let old = before.characters, before.selectionLength == 0 {
             let settled = await target.settle(before: before, length: text.utf16.count, window: readWindow, stillCurrent: { true })
             confirmed = settled.check == .confirmed && settled.after?.characters == old + text.utf16.count
             proven = confirmed ? settled.after.flatMap { InsertionMemory.proven(inserted: text, before: before, after: $0) } : nil
         }
-        if !confirmed { await waitUninterrupted(until: pressed.advanced(by: readWindow)) }
+        if !confirmed { await waitForRead(of: offered, pressed: pressed) }
         let restored = restore(saved, to: board, lease: lease)
+        let reads = offered.readTimes()
+        lastTiming = Timing(readBeforePress: reads.contains { $0 < pressed },
+                            readAfterPressMs: reads.first { $0 >= pressed }.map { Int(pressed.duration(to: $0) / .milliseconds(1)) },
+                            restoredAfterMs: Int(pressed.duration(to: .now) / .milliseconds(1)))
+        withExtendedLifetime(offered) {}
         return .pasted(written: text, confirmed: confirmed, memory: proven, clipboardRestored: restored)
     }
 
@@ -273,9 +303,31 @@ final class CompatibilityPaste {
         }
     }
 
-    /// A wait a canceled dictation doesn't cut short: restoring the clipboard before the app reads it would paste the
-    /// previous contents instead of the words.
-    private static func waitUninterrupted(until deadline: ContinuousClock.Instant) async {
-        await Task.detached { try? await Task.sleep(until: deadline, clock: .continuous) }.value
+    /// Waits until an app has read the words, or the longest wait. A canceled dictation doesn't cut it short: restoring the
+    /// clipboard before the app reads it would paste the previous contents instead of the words.
+    private static func waitForRead(of offered: OfferedWords, pressed: ContinuousClock.Instant) async {
+        await Task.detached {
+            while true {
+                let reads = offered.readTimes()
+                let deadline = PasteReadWait.restoreAt(pressed: pressed, readBeforePress: reads.contains { $0 < pressed },
+                                                       readAfterPress: reads.first { $0 >= pressed })
+                if ContinuousClock.now >= deadline { return }
+                try? await Task.sleep(for: .milliseconds(15))
+            }
+        }.value
     }
+}
+
+/// The staged words, handed to an app only when it asks. Records when each read happened, never which app or what for.
+final class OfferedWords: NSObject, NSPasteboardItemDataProvider, @unchecked Sendable {
+    private let text: String
+    private let lock = NSLock()
+    private var reads: [ContinuousClock.Instant] = []
+    init(_ text: String) { self.text = text }
+    func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
+        lock.withLock { reads.append(.now) }
+        item.setString(text, forType: type)
+    }
+    func pasteboardFinishedWithDataProvider(_ pasteboard: NSPasteboard) {}
+    func readTimes() -> [ContinuousClock.Instant] { lock.withLock { reads } }
 }

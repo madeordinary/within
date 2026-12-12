@@ -46,7 +46,9 @@ final class AccessibilityTarget {
     }
 
     /// `expected` is the app that was in front at the shortcut; capture fails if another app is in front now.
-    static func capture(expected: NSRunningApplication? = nil, allowUnsupported: Bool = false,
+    /// `expectedWindow`, when it could be read at the shortcut, must still be that app's focused window: a switch to
+    /// another window during the lookup fails the capture rather than moving the words there.
+    static func capture(expected: NSRunningApplication? = nil, expectedWindow: AXUIElement? = nil, allowUnsupported: Bool = false,
                         budget: Duration = .milliseconds(650)) -> Result<(target: AccessibilityTarget, canReplaceSelection: Bool), TargetError> {
         guard !IsSecureEventInputEnabled() else { return .failure(.blocked(.secureField)) }
         guard AXIsProcessTrusted() else { return .failure(.blocked(.permissionRequired)) }
@@ -63,6 +65,7 @@ final class AccessibilityTarget {
         guard let focus = focusedPair(in: axApp, pass: pass) else {
             return .failure(pass.stalled ? .unresponsive : .noFocus)
         }
+        if let expectedWindow, !CFEqual(focus.window, expectedWindow) { return .failure(.blocked(.focusChanged)) }
         let role = pass.role(focus.element)
         // Only a field that could be typed into needs the editor-root walk.
         let typingCandidate = chromium && role == kAXTextAreaRole && app.bundleIdentifier.map(typingApps.contains) == true
@@ -87,6 +90,15 @@ final class AccessibilityTarget {
         guard let focus = Self.focusedPair(in: appElement, pass: pass) else { return .init(targetAlive: false) }
         let snapshot = evidence(focus: focus, pass: pass, ignoreFocusHistory: ignoreFocusHistory, forCompatibilityPaste: forCompatibilityPaste)
         return pass.stalled ? .init(targetAlive: false) : snapshot
+    }
+
+    /// One quick read of the app's focus, right before a paste: still this window and this field, and no focus change
+    /// noticed since. False when it can't be read in time.
+    func focusUnchanged() -> Bool {
+        guard !focusChanged, !application.isTerminated else { return false }
+        let pass = AXReadPass(deadline: .now.advanced(by: .milliseconds(250)))
+        guard let focus = Self.focusedPair(in: appElement, pass: pass), !pass.stalled else { return false }
+        return CFEqual(focus.window, window) && CFEqual(focus.element, element)
     }
 
     private typealias Focus = (window: AXUIElement, element: AXUIElement)
@@ -180,7 +192,8 @@ final class AccessibilityTarget {
         let element = value as! AXUIElement
         // A focused element whose role can't be read could be a protected field.
         guard let role = pass.role(element), !pass.stalled else { return .unknownSafety }
-        let secure = PasteFallback.textRoles.contains(role) ? pass.secureStatus(element) : nil
+        // Whatever its role, an element inside a protected field stops the paste: the walk goes up from any element.
+        let secure = pass.secureStatus(element, anyRole: true)
         guard !pass.stalled else { return .unknownSafety }
         return PasteFallback.blockForFocus(role: role, secure: secure)
     }
@@ -246,9 +259,11 @@ final class AXReadPass {
         return result
     }
 
-    func secureStatus(_ element: AXUIElement) -> Bool? {
+    /// Whether the element or anything above it is a protected field: nil when unknown. Only text roles are judged,
+    /// unless `anyRole`, for an element focused with no field to check.
+    func secureStatus(_ element: AXUIElement, anyRole: Bool = false) -> Bool? {
         guard let role = string(element, kAXRoleAttribute),
-              [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(role) else { return nil }
+              anyRole || [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(role) else { return nil }
         var cursor: AXUIElement? = element
         // Inspect non-content ancestors too; never ask for AXValue or AXSelectedText. Web pages nest deeply:
         // Claude's message box sits 34 levels below its window, so the walk allows 64 before giving up as unknown.

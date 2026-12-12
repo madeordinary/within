@@ -313,5 +313,34 @@ final class InsertionTrialTests: XCTestCase {
             XCTAssertEqual(PasteFallback.blockForFocus(role: role, secure: true), .secureField)
             XCTAssertEqual(PasteFallback.blockForFocus(role: role, secure: nil), .unknownSafety)
         }
+        // Any element inside a protected field stops it, whatever its own role.
+        XCTAssertEqual(PasteFallback.blockForFocus(role: "AXGroup", secure: true), .secureField)
+        XCTAssertEqual(PasteFallback.blockForFocus(role: nil, secure: true), .secureField)
+        XCTAssertNil(PasteFallback.blockForFocus(role: "AXWebArea", secure: false))
+    }
+
+    func testAPrivateClipboardIsRecognizedByItsMarkers() {
+        XCTAssertTrue(PasteFallback.clipboardIsPrivate(types: ["public.utf8-plain-text", "org.nspasteboard.ConcealedType"]))
+        XCTAssertTrue(PasteFallback.clipboardIsPrivate(types: ["org.nspasteboard.TransientType"]))
+        XCTAssertTrue(PasteFallback.clipboardIsPrivate(types: ["com.agilebits.onepassword", "public.utf8-plain-text"]))
+        XCTAssertFalse(PasteFallback.clipboardIsPrivate(types: ["public.utf8-plain-text", "public.html"]))
+        XCTAssertFalse(PasteFallback.clipboardIsPrivate(types: []))
+    }
+
+    func testThePreviousClipboardGoesBackOnlyOnceTheAppCouldHaveReadTheWords() {
+        let pressed = ContinuousClock.now
+        // A read after the press is the paste: back almost at once.
+        let read = pressed.advanced(by: .milliseconds(900))
+        XCTAssertEqual(PasteReadWait.restoreAt(pressed: pressed, readBeforePress: false, readAfterPress: read),
+                       read.advanced(by: PasteReadWait.afterRead))
+        // No read yet: a slow app gets up to two seconds, not 700 ms.
+        XCTAssertEqual(PasteReadWait.restoreAt(pressed: pressed, readBeforePress: false, readAfterPress: nil),
+                       pressed.advanced(by: .seconds(2)))
+        // A read before the press hides the paste's own read: the fixed window applies.
+        XCTAssertEqual(PasteReadWait.restoreAt(pressed: pressed, readBeforePress: true, readAfterPress: read),
+                       pressed.advanced(by: .milliseconds(700)))
+        // Never past the longest wait.
+        XCTAssertEqual(PasteReadWait.restoreAt(pressed: pressed, readBeforePress: false, readAfterPress: pressed.advanced(by: .seconds(3))),
+                       pressed.advanced(by: .seconds(2)))
     }
 }

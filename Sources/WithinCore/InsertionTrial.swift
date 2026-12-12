@@ -80,14 +80,38 @@ public enum PasteFallback {
     public static let textRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox"]
 
     /// What stops a paste with no checked field, given the element focused right before it: nil for nothing focused, a role
-    /// with no text, or a text field known not to be protected. `secure` is that field's protected state, nil if unknown.
+    /// with no text, or a text field known not to be protected. `secure` is whether the element or anything it sits in
+    /// is protected, nil if unknown. Any focused element inside a protected field stops it, whatever its role.
     public static func blockForFocus(role: String?, secure: Bool?) -> RecoveryReason? {
+        if secure == true { return .secureField }
         guard let role, textRoles.contains(role) else { return nil }
-        switch secure {
-        case false?: return nil
-        case true?: return .secureField
-        case nil: return .unknownSafety
-        }
+        return secure == false ? nil : .unknownSafety
+    }
+
+    /// Clipboard types that mark content as private or short-lived (nspasteboard.org, and older markers password managers
+    /// use). Within never reads such content and never puts it back after a paste: it clears the clipboard instead, so a
+    /// copied password doesn't outlast the clear its password manager scheduled.
+    public static let privateClipboardTypes: Set<String> = [
+        "org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType",
+        "de.petermaurer.TransientPasteboardType", "com.agilebits.onepassword",
+    ]
+    public static func clipboardIsPrivate(types: [String]) -> Bool { types.contains(where: privateClipboardTypes.contains) }
+}
+
+/// When Within puts the previous clipboard back after pressing Command-V. The words are offered to apps only on request,
+/// so Within sees the moment an app reads them. A read after the press is the paste itself: the clipboard goes back at
+/// once. With no read yet, the app gets up to `longest`. A read before the press (an app that reads every new clipboard)
+/// leaves the paste's own read invisible: then the fixed `unobserved` window applies.
+public enum PasteReadWait {
+    public static let longest = Duration.seconds(2)
+    public static let unobserved = Duration.milliseconds(700)
+    /// After a read, a moment for the app to finish taking the words.
+    public static let afterRead = Duration.milliseconds(50)
+    public static func restoreAt(pressed: ContinuousClock.Instant, readBeforePress: Bool,
+                                 readAfterPress: ContinuousClock.Instant?) -> ContinuousClock.Instant {
+        if readBeforePress { return pressed.advanced(by: unobserved) }
+        if let read = readAfterPress { return min(read.advanced(by: afterRead), pressed.advanced(by: longest)) }
+        return pressed.advanced(by: longest)
     }
 }
 

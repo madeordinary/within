@@ -150,7 +150,12 @@ final class ShortcutManager {
             modifierMode = activationMode?() ?? .hold; missingReleaseSince = nil
             let noOtherKey = (UInt16(0)...126).filter { $0 != binding.keyCode && $0 != 57 }
                 .allSatisfy { !CGEventSource.keyState(.hidSystemState, key: $0) }
-            modifierGesture.down(isAlone: modifierIsAlone(binding) && noOtherKey)
+            // The event's own flags too: a modifier held when it was pressed may be up in hardware by the time a busy
+            // main thread delivers it, and a quick Shift-tap of the key must not count as the key alone.
+            let otherInEvent = [UInt16(54), 55, 56, 60, 58, 61, 59, 62].contains {
+                $0 != binding.keyCode && Self.modifierIsDown(keyCode: $0, eventFlags: event.modifierFlags.rawValue)
+            } || event.modifierFlags.contains(.function)
+            modifierGesture.down(isAlone: modifierIsAlone(binding) && noOtherKey && !otherInEvent)
             armModifierTimer(binding)
         } else if !down && modifierPressed {
             modifierPressed = false; stopModifierTimers()

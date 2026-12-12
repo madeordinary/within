@@ -229,6 +229,8 @@ final class AppModel: ObservableObject {
     /// Shown in the recording pill once Within knows it won't type into the app in front.
     @Published private(set) var typingHint: String?
     private var forcedRecovery: String?
+    /// The recording stopped on its own before the person stopped it: a stall, an input change, the limit or an overflow.
+    private var stoppedEarly = false
     private var trial = InsertionTrial()
     /// Within's own last insertion, in memory only: which field, the last character Within wrote, and the field's length
     /// and caret right after. A second dictation into that field, untouched since, gets a space. Never the field's text.
@@ -682,6 +684,7 @@ final class AppModel: ObservableObject {
         let pendingTarget = holding ? target : nil
         if !holding { target?.stopObserving() }
         target = nil; initialBlock = nil; pendingCapture = nil; pasteWithoutField = nil; blockedAppName = nil; forcedRecovery = nil
+        stoppedEarly = false
         pasteChosenForSession = false; pasteWithoutFieldLeft = false; pasteWouldHelp = false; sessionPasteFallback = compatibilityPaste
         fromHoldShortcut = fromShortcut && mode == .hold
         audioFlowing = false
@@ -694,7 +697,7 @@ final class AppModel: ObservableObject {
             // window during it can't become the paste's destination.
             let windowAtShortcut = sessionPasteFallback && front.map { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier } == true
                 ? front.flatMap(AccessibilityTarget.focusedWindow(of:)) : nil
-            let result = AccessibilityTarget.capture(expected: front, allowUnsupported: sessionPasteFallback)
+            let result = AccessibilityTarget.capture(expected: front, expectedWindow: windowAtShortcut, allowUnsupported: sessionPasteFallback)
             // Only an Electron app Within has just woken, still building its tree, may answer slowly or with no focus.
             let waking = chromium && front.map { ChromiumApps.mayStillBeWaking($0, within: Self.chromiumCaptureWindow) } == true
             switch result {
@@ -719,6 +722,7 @@ final class AppModel: ObservableObject {
                 // A timeout never starts it: only the capture's own "nothing focused" answer does.
                 if case .noFocus = failure, waking, watching, !focusMayHaveMoved, let front,
                    AccessibilityTarget.focusError(of: front) == .noValue, let window = AccessibilityTarget.focusedWindow(of: front),
+                   windowAtShortcut.map({ CFEqual($0, window) }) ?? true,
                    let deadline = ChromiumApps.wakeDeadline(front, window: Self.chromiumCaptureWindow), deadline > .now {
                     pendingCapture = PendingCapture(app: front, window: window, deadline: deadline)
                 }
@@ -804,7 +808,10 @@ final class AppModel: ObservableObject {
                 }
                 if ring.status == 2 { forcedRecovery = "Recording stopped because speech processing fell behind. These are the words captured before the stop." }
                 if phase == .recording { _ = session.stopped(id) }
-                let result = DictionaryResult.finished(text, cleanup: cleanupOn, matcher: matcher)
+                // A recording cut short (a stall, an input change, the limit, an overflow) may end mid-sentence: cleanup
+                // never corrects its unfinished last sentence.
+                let cutShort = stoppedEarly || forcedRecovery != nil || ring.status == 2 || ring.status == 3
+                let result = DictionaryResult.finished(text, cleanup: cleanupOn, matcher: matcher, complete: !cutShort)
                 // Only fillers ("Um.") leaves nothing to insert, the same as silence.
                 if result.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     outcome = .noSpeech
@@ -917,6 +924,9 @@ final class AppModel: ObservableObject {
                         if gesture.poll(chordHeld: shortcut.isHeld(dictationShortcut)) == .stop {
                             stop(cause: .holdWatchdog, hardwareChord: chord); return
                         }
+                    } else {
+                        // A toggle press whose release never arrived would swallow the press meant to stop.
+                        gesture.clearMissedToggleRelease(chordHeld: shortcut.isHeld(dictationShortcut))
                     }
                     if IsSecureEventInputEnabled() { cancel(reason: "Protected input became active. Recording canceled.", cause: .secureInput); return }
                     if AVCaptureDevice.authorizationStatus(for: .audio) != .authorized { cancel(reason: "Microphone access changed. Recording canceled.", cause: .microphonePermission); return }
@@ -941,6 +951,7 @@ final class AppModel: ObservableObject {
             cancel(reason: isRecordingNote ? "Note recording canceled before it started." : "Canceled. Microphone off.", cause: cause); return
         }
         guard phase == .recording else { return }
+        stoppedEarly = [.audioStalled, .bufferOverflow, .durationLimit, .inputChanged].contains(cause)
         if !isRecordingNote { deliveryDiagnostics.begin(cause: cause) }
         capture.stop(); pulse?.cancel(); pulse = nil
         if !isRecordingNote { deliveryDiagnostics.mark(.captureStopped) }
@@ -1078,8 +1089,11 @@ final class AppModel: ObservableObject {
             message = "Your words are here."; notify()
             // Like other dictation apps, a dictation into another app never pulls Within's window forward:
             // the pill says the words weren't inserted, and a click on it (or Review in the menu bar) opens them.
+            // A write that may have landed says so instead, so the words aren't inserted twice.
             if isPracticeSession { showRecovery?(); announce("Your dictation is ready for review") }
-            else { flashOutcome(.review); announce("Not inserted. Your words are saved in Within.") }
+            else if recoveryReason == .uncertainWrite {
+                flashOutcome(.uncertain); announce("Within couldn’t confirm your words arrived. Check the field before inserting them again.")
+            } else { flashOutcome(.review); announce("Not inserted. Your words are saved in Within.") }
             return .recovery
         }
     }
@@ -1166,7 +1180,7 @@ final class AppModel: ObservableObject {
         session.cancel(); trial.discard(); releaseTarget(); recoveryReason = nil; recoveryDetail = ""; recoveryAppName = nil; recoverySuggestsPaste = false
         pendingCaution = nil
         // "Words waiting for review" would no longer be true.
-        if pillOutcome == .review { clearPillOutcome() }
+        if pillOutcome == .review || pillOutcome == .uncertain { clearPillOutcome() }
         // Earlier words keep the review page open.
         if heldWords.isEmpty { dismissRecovery?() }
         message = "Ready when you are."; notify()
@@ -1408,7 +1422,9 @@ final class AppModel: ObservableObject {
     // MARK: Pill outcome
 
     /// What the pill shows for a moment after a dictation ends, so the result is clear without opening Within.
-    enum PillOutcome: Equatable { case inserted, pasted, review, noSpeech, failed, checkField, notInserted }
+    /// `review`: nothing was inserted; `uncertain`: a write may have landed. Both open the words when clicked.
+    enum PillOutcome: Equatable { case inserted, pasted, review, uncertain, noSpeech, failed, checkField, notInserted }
+    var pillOpensReview: Bool { pillOutcome == .review || pillOutcome == .uncertain }
     @Published private(set) var pillOutcome: PillOutcome?
     private var pillOutcomeTask: Task<Void, Never>?
     /// Long enough to read; a result that needs attention stays a little longer.
@@ -1416,7 +1432,7 @@ final class AppModel: ObservableObject {
         switch outcome {
         case .inserted, .pasted, .noSpeech: .milliseconds(1400)
         // Long enough to click it.
-        case .review: .milliseconds(4000)
+        case .review, .uncertain: .milliseconds(4000)
         default: .milliseconds(2400)
         }
     }
@@ -1529,7 +1545,8 @@ final class AppModel: ObservableObject {
         let windowAtRequest = mayPaste && !mine ? front.flatMap(AccessibilityTarget.focusedWindow(of:)) : nil
         let captured: Result<(target: AccessibilityTarget, canReplaceSelection: Bool), TargetError> =
             NSApp.keyWindow == nil && front != nil && !mine
-            ? AccessibilityTarget.capture(expected: front, allowUnsupported: mayPaste, budget: .milliseconds(400)) : .failure(.blocked(.noTextField))
+            ? AccessibilityTarget.capture(expected: front, expectedWindow: windowAtRequest, allowUnsupported: mayPaste, budget: .milliseconds(400))
+            : .failure(.blocked(.noTextField))
         let target: AccessibilityTarget?
         var pasteDestination: CompatibilityPaste.Destination?
         switch captured {
@@ -2773,12 +2790,8 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Before the first explicit choice the file is unread (unset = off). Once the person interacts with the choice,
-    /// read any existing file so confirmations count it and a first save can't replace it.
-    func loadHistoryBeforeFirstChoice() {
-        guard historyRetention == nil, !previewMode, let historyStore, let stored = try? historyStore.load() else { return }
-        history = stored
-    }
+    static let unreadableHistory = "Within couldn’t read the history an earlier version saved on this Mac, so nothing changed. Try again in a moment."
+
     /// Dictations a retention would remove right now; confirmations show and recheck this count.
     func historyRemovalCount(for retention: HistoryRetention) -> Int {
         history.count - HistoryPolicy.prune(history, now: Date(), retention: retention).count
@@ -2809,8 +2822,11 @@ final class AppModel: ObservableObject {
             history = stored; return true
         }
     }
+    /// Does nothing when a history file an earlier install left can't be read: a first choice must never replace it.
     func chooseHistoryRetention(_ retention: HistoryRetention) {
-        loadHistoryBeforeFirstChoice()
+        guard prepareFirstHistoryChoice() else {
+            historyMessage = Self.unreadableHistory; announce(historyMessage); return
+        }
         confirmHistoryChoice()
         historyRetention = retention
         if retention == .off { clearLastDictationChange(); clearRecentDictation(); historyRemovalEpoch &+= 1 }
@@ -3310,7 +3326,7 @@ final class AppModel: ObservableObject {
             setLastDictationChange(LastDictationChange(sessionID: id, original: result.original, changes: result.changes, time: Date()))
         }
         // The pill's result for a moment after a dictation; no timer, so the render holds still.
-        if let outcome = ["pill-inserted": PillOutcome.inserted, "pill-pasted": .pasted, "pill-review": .review, "pill-no-speech": .noSpeech, "pill-failed": .failed][state] {
+        if let outcome = ["pill-inserted": PillOutcome.inserted, "pill-pasted": .pasted, "pill-review": .review, "pill-uncertain": .uncertain, "pill-no-speech": .noSpeech, "pill-failed": .failed][state] {
             pillOutcome = outcome
         }
         if meetings.isOpen {

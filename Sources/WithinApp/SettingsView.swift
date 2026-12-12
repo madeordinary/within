@@ -302,6 +302,10 @@ final class ShortcutCaptureNSView: NSView {
         if event.keyCode == 63 || event.keyCode == 57 {
             candidate = nil; modifierCandidate = nil; invalidCombination = true
             publish(released: false, explanation: "Fn/Globe and Caps Lock aren’t supported here. Choose another key.")
+            // Once everything is up, the next key starts fresh; the explanation stays until then.
+            if modifiers(event) == 0 && !keyIsDown && !event.modifierFlags.contains(.function) {
+                sawKey = false; invalidCombination = false
+            }
             return
         }
         let flags = modifiers(event)
@@ -331,6 +335,7 @@ struct SettingsView: View {
     @State private var confirmingClear = false
     @State private var pendingRetention: HistoryRetention?
     @State private var pendingRemoval = 0
+    @State private var historyUnreadable = false
     @State private var confirmingMeetingsDelete = false
     static let sections = [("General", "slider.horizontal.3"), ("Audio", "mic"), ("History", "clock.arrow.circlepath"), ("Privacy", "hand.raised"), ("Model", "internaldrive"), ("About", "info.circle")]
     /// Dictionary sits after Audio and Meetings after History, each only behind its developer default.
@@ -394,6 +399,10 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     Text("Keep dictations").font(.system(size: 13, weight: .medium))
                     HistoryRetentionPicker(selection: Binding(get: { model.effectiveRetention }, set: requestRetention))
+                    if historyUnreadable {
+                        Text(AppModel.unreadableHistory).font(.system(size: 12)).foregroundStyle(Palette.warning)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     Text(model.historyRetention == nil ? "You haven’t chosen yet, so nothing is saved." : model.effectiveRetention.keepsHistory ? (model.historyNeedsReconfirmation ? "Within keeps the words you insert or copy. Practice, canceled and discarded words aren’t kept." : "Within keeps the words you insert or copy, and words waiting for review, with the name of the app they were meant for. Discarded, practice and canceled words aren’t kept.") : "Dictations aren’t saved.")
                         .font(.system(size: 12)).foregroundStyle(Palette.secondary)
                 }.withinSurface()
@@ -550,7 +559,9 @@ struct SettingsView: View {
             if model.historyNeedsReconfirmation, retention == .week { model.confirmHistoryChoice(); model.announce("History kept for 7 days") }
             return
         }
-        model.loadHistoryBeforeFirstChoice()
+        // A file an earlier install left that can't be read isn't empty: nothing is chosen, so nothing in it is replaced.
+        historyUnreadable = !model.prepareFirstHistoryChoice()
+        if historyUnreadable { model.announce("Within couldn’t read your earlier history. Nothing changed."); return }
         let removal = model.historyRemovalCount(for: retention)
         if removal > 0 { pendingRemoval = removal; pendingRetention = retention } else { model.chooseHistoryRetention(retention) }
     }

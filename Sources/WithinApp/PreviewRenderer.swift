@@ -31,7 +31,7 @@ func renderPreviews(to directory: URL) throws {
         return AppWindowView(model: model, navigation: navigation, togglePractice: { _ in })
     }
     for state in ["setup", "ready", "model-error", "missing-input", "permission", "recovery", "recovery-earlier", "earlier-words", "recording",
-                  "recording-no-field", "recording-no-access", "recording-cant-type", "recording-paste", "pill-inserted", "pill-pasted", "pill-review", "pill-no-speech", "pill-failed", "recovery-paste-suggested", "settings-privacy-paste", "settings-general-insert-last", "practice", "practice-empty", "practice-empty-toggle", "history", "history-confirm", "history-empty", "history-off", "home-latest", "home-review", "notes", "notes-not-saved", "note-recording", "notes-empty", "update-available",
+                  "recording-no-field", "recording-no-access", "recording-cant-type", "recording-paste", "pill-inserted", "pill-pasted", "pill-review", "pill-uncertain", "pill-no-speech", "pill-failed", "recovery-paste-suggested", "settings-privacy-paste", "settings-general-insert-last", "practice", "practice-empty", "practice-empty-toggle", "history", "history-confirm", "history-empty", "history-off", "home-latest", "home-review", "notes", "notes-not-saved", "note-recording", "notes-empty", "update-available",
                   "recovery-dictionary", "inserted-dictionary", "practice-dictionary", "recovery-cleanup", "inserted-cleanup", "practice-cleanup", "settings-general-cleanup",
                   "dictionary", "dictionary-empty", "dictionary-unreadable", "dictionary-recording", "dictation-dictionary-unreadable",
                   "home-meeting-recording", "home-meeting-paused", "home-meeting-refused", "home-meeting-finishing", "notes-meeting",
@@ -70,7 +70,7 @@ func renderPreviews(to directory: URL) throws {
                 // Settings → Dictionary with the developer default on; "dictionary" is the section's own render.
                 model.settingsSection = "Dictionary"
                 try render(state == "dictionary" ? "within-settings-dictionary\(dark ? "-dark" : "")" : name, view: shell(model, .settings), size: settingsTall, dark: dark)
-            case "recording", "recording-no-field", "recording-no-access", "recording-cant-type", "recording-paste", "pill-inserted", "pill-pasted", "pill-review", "pill-no-speech", "pill-failed":
+            case "recording", "recording-no-field", "recording-no-access", "recording-cant-type", "recording-paste", "pill-inserted", "pill-pasted", "pill-review", "pill-uncertain", "pill-no-speech", "pill-failed":
                 try render(name, view: PillView(model: model), size: NSSize(width: PillView.width, height: PillView.height), dark: dark)
             case "settings-general-insert-last", "settings-general-cleanup":
                 model.settingsSection = "General"

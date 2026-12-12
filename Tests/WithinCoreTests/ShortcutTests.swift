@@ -87,6 +87,21 @@ final class ShortcutTests: XCTestCase {
         XCTAssertEqual(gesture.down(mode: .toggle, isActive: true), .stop)
         XCTAssertNil(gesture.up())
     }
+    func testAMissedToggleReleaseDoesNotSwallowTheStopPress() {
+        var gesture = ShortcutGesture()
+        XCTAssertEqual(gesture.down(mode: .toggle, isActive: false), .start)
+        // Still held: nothing changes.
+        gesture.clearMissedToggleRelease(chordHeld: true)
+        XCTAssertNil(gesture.down(mode: .toggle, isActive: true))
+        // The release never arrived, but the keys are up: the next press stops the recording.
+        gesture.clearMissedToggleRelease(chordHeld: false)
+        XCTAssertEqual(gesture.down(mode: .toggle, isActive: true), .stop)
+        // A held hold-mode press is never cleared this way: its release stops the recording.
+        var hold = ShortcutGesture()
+        XCTAssertEqual(hold.down(mode: .hold, isActive: false), .start)
+        hold.clearMissedToggleRelease(chordHeld: false)
+        XCTAssertEqual(hold.up(), .stop)
+    }
     func testChangingModeWhileHeldStillStopsHold() {
         var gesture = ShortcutGesture()
         XCTAssertEqual(gesture.down(mode: .hold, isActive: false), .start)
