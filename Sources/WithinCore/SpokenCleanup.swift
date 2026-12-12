@@ -321,7 +321,9 @@ public enum SpokenCleanup {
     static func closesSentence(_ toks: [Token], at y: Int, kind: Kind, complete: Bool) -> Bool {
         func ends(_ k: Int) -> Bool { endsSentence(toks[k].raw) || (k + 1 == toks.count && complete && !endsClause(toks[k].raw)) }
         if ends(y) { return true }
-        if toks[y].raw.hasSuffix(","), y + 1 < toks.count, startsCue(toks, at: y + 1) { return true }
+        // In an unfinished recording a chain in its last sentence proves nothing either: the next correction may be cut off.
+        if toks[y].raw.hasSuffix(","), y + 1 < toks.count, startsCue(toks, at: y + 1),
+           complete || sentenceEnd(toks, from: y + 1) < toks.count || endsSentence(toks[toks.count - 1].raw) { return true }
         guard y + 1 < toks.count else { return false }
         var k = y + 1
         if kind == .number(.plain), units.contains(toks[k].core) {

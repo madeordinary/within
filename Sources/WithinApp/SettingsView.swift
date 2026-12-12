@@ -433,7 +433,7 @@ struct SettingsView: View {
                 if !model.showsMeetingsSpace && (model.savedMeetingCount > 0 || model.meetingsUnlistable) { savedMeetings }
                 VStack(alignment: .leading, spacing: 12) {
                     row("Paste when Within can’t type directly",
-                        detail: "Within types straight into standard Mac apps and Claude’s message box. Elsewhere it pastes your words instead and puts back what you had copied: in apps built on Chrome’s engine, such as ChatGPT, Slack, VS Code and Chrome, in fields that don’t accept typing, and where it can’t find a text field. Protected fields never get dictation.") {
+                        detail: "Within types straight into standard Mac apps and Claude’s message box. Elsewhere it pastes your words instead and puts back what you had copied (a copied password is cleared instead): in apps built on Chrome’s engine, such as ChatGPT, Slack, VS Code and Chrome, in fields that don’t accept typing, and where it can’t find a text field. Protected fields never get dictation.") {
                         // Words waiting for review don't block it: the review page links here.
                         Toggle("Paste when Within can’t type directly", isOn: $model.compatibilityPaste).labelsHidden().toggleStyle(.switch).disabled(model.workerBusy || model.activeCapture != .none || model.insertingLast)
                     }

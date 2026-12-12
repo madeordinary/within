@@ -267,7 +267,11 @@ final class AXReadPass {
         var cursor: AXUIElement? = element
         // Inspect non-content ancestors too; never ask for AXValue or AXSelectedText. Web pages nest deeply:
         // Claude's message box sits 34 levels below its window, so the walk allows 64 before giving up as unknown.
+        // An element that isn't a text field can only be inside a protected one a few levels up, so its walk stops after
+        // 8 levels with none found: a deep page can't make a fieldless paste slow, or refuse it for running out of time.
+        let isTextRole = [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(role)
         for depth in 0..<64 {
+            if !isTextRole && depth == 8 { return false }
             guard let node = cursor else { return nil }
             let nodeRole = depth == 0 ? role : string(node, kAXRoleAttribute)
             var value: CFTypeRef?

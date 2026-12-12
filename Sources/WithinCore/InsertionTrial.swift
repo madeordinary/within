@@ -99,19 +99,20 @@ public enum PasteFallback {
 }
 
 /// When Within puts the previous clipboard back after pressing Command-V. The words are offered to apps only on request,
-/// so Within sees the moment an app reads them. A read after the press is the paste itself: the clipboard goes back at
-/// once. With no read yet, the app gets up to `longest`. A read before the press (an app that reads every new clipboard)
-/// leaves the paste's own read invisible: then the fixed `unobserved` window applies.
+/// so Within sees when one reads them, though not which app: it could be a clipboard manager rather than the paste. So a
+/// read never brings the clipboard back sooner than the `shortest` wait, as before; it only lets a slow app have longer.
+/// With no read after the press, an app that hasn't read the words yet gets up to `longest`. A read before the press hides
+/// the paste's own read: then the clipboard goes back after the `shortest` wait.
 public enum PasteReadWait {
+    public static let shortest = Duration.milliseconds(700)
     public static let longest = Duration.seconds(2)
-    public static let unobserved = Duration.milliseconds(700)
     /// After a read, a moment for the app to finish taking the words.
     public static let afterRead = Duration.milliseconds(50)
     public static func restoreAt(pressed: ContinuousClock.Instant, readBeforePress: Bool,
                                  readAfterPress: ContinuousClock.Instant?) -> ContinuousClock.Instant {
-        if readBeforePress { return pressed.advanced(by: unobserved) }
-        if let read = readAfterPress { return min(read.advanced(by: afterRead), pressed.advanced(by: longest)) }
-        return pressed.advanced(by: longest)
+        if readBeforePress { return pressed.advanced(by: shortest) }
+        guard let read = readAfterPress else { return pressed.advanced(by: longest) }
+        return min(max(read.advanced(by: afterRead), pressed.advanced(by: shortest)), pressed.advanced(by: longest))
     }
 }
 

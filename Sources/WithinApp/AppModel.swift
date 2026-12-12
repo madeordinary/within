@@ -695,7 +695,7 @@ final class AppModel: ObservableObject {
             let watching = chromium && startInputWatch()
             // With the paste setting on, the window in front is read before the field lookup, so a switch to another
             // window during it can't become the paste's destination.
-            let windowAtShortcut = sessionPasteFallback && front.map { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier } == true
+            let windowAtShortcut = front.map { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier } == true
                 ? front.flatMap(AccessibilityTarget.focusedWindow(of:)) : nil
             let result = AccessibilityTarget.capture(expected: front, expectedWindow: windowAtShortcut, allowUnsupported: sessionPasteFallback)
             // Only an Electron app Within has just woken, still building its tree, may answer slowly or with no focus.
@@ -1093,7 +1093,7 @@ final class AppModel: ObservableObject {
             if isPracticeSession { showRecovery?(); announce("Your dictation is ready for review") }
             else if recoveryReason == .uncertainWrite {
                 flashOutcome(.uncertain); announce("Within couldn’t confirm your words arrived. Check the field before inserting them again.")
-            } else { flashOutcome(.review); announce("Not inserted. Your words are saved in Within.") }
+            } else { flashOutcome(.review); announce("Not inserted. Your words are waiting in Within.") }
             return .recovery
         }
     }
@@ -1103,6 +1103,8 @@ final class AppModel: ObservableObject {
     }
     func returnToOriginal() {
         guard canReturn, !workerBusy, !insertingLast, let target, let id = session.id else { return }
+        // The earlier "Not inserted" would outlive this attempt's own result.
+        if pillOpensReview { clearPillOutcome() }
         returning = true
         recoveryActionEpoch += 1
         let epoch = recoveryActionEpoch
@@ -1542,7 +1544,7 @@ final class AppModel: ObservableObject {
         // Words whose last write may still land are never pasted too: that could double them.
         let mayPaste = compatibilityPaste && !(pendingID != nil && recoveryReason == .uncertainWrite)
         // Read before the lookup, so a switch to another window during it can't become the paste's destination.
-        let windowAtRequest = mayPaste && !mine ? front.flatMap(AccessibilityTarget.focusedWindow(of:)) : nil
+        let windowAtRequest = !mine ? front.flatMap(AccessibilityTarget.focusedWindow(of:)) : nil
         let captured: Result<(target: AccessibilityTarget, canReplaceSelection: Bool), TargetError> =
             NSApp.keyWindow == nil && front != nil && !mine
             ? AccessibilityTarget.capture(expected: front, expectedWindow: windowAtRequest, allowUnsupported: mayPaste, budget: .milliseconds(400))

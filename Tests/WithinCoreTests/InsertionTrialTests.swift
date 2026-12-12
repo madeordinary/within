@@ -329,10 +329,13 @@ final class InsertionTrialTests: XCTestCase {
 
     func testThePreviousClipboardGoesBackOnlyOnceTheAppCouldHaveReadTheWords() {
         let pressed = ContinuousClock.now
-        // A read after the press is the paste: back almost at once.
+        // A slow app's read after the press: back just after it.
         let read = pressed.advanced(by: .milliseconds(900))
         XCTAssertEqual(PasteReadWait.restoreAt(pressed: pressed, readBeforePress: false, readAfterPress: read),
                        read.advanced(by: PasteReadWait.afterRead))
+        // An early read may be a clipboard manager's, not the paste: never sooner than 700 ms.
+        XCTAssertEqual(PasteReadWait.restoreAt(pressed: pressed, readBeforePress: false, readAfterPress: pressed.advanced(by: .milliseconds(10))),
+                       pressed.advanced(by: .milliseconds(700)))
         // No read yet: a slow app gets up to two seconds, not 700 ms.
         XCTAssertEqual(PasteReadWait.restoreAt(pressed: pressed, readBeforePress: false, readAfterPress: nil),
                        pressed.advanced(by: .seconds(2)))

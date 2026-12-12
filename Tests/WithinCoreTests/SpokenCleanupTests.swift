@@ -300,6 +300,9 @@ final class FinishedWordsTests: XCTestCase {
 
     func testUnfinishedRecordingNeverCorrectsItsLastWords() {
         XCTAssertEqual(SpokenCleanup.clean("I can meet Friday, actually Monday", complete: false).text, "I can meet Friday, actually Monday")
+        // A chain cut off at the end proves nothing either: the last correction may not be finished.
+        XCTAssertEqual(SpokenCleanup.clean("I can meet Friday, actually Monday, I mean", complete: false).text,
+                       "I can meet Friday, actually Monday, I mean")
         XCTAssertEqual(SpokenCleanup.clean("I can meet Friday, actually Monday", complete: true).text, "I can meet Monday")
     }
 

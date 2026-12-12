@@ -138,7 +138,9 @@ func insertionProbe() async {
         }
         report["startWindowReadable"] = startWindow != nil
         if let destination {
+            let checkStarted = clock.now
             report["destinationBlock"] = destination.blockReason()?.rawValue ?? NSNull()
+            report["destinationCheckMs"] = Int(checkStarted.duration(to: clock.now) / .milliseconds(1))
             let board = NSPasteboard.general
             let typesBefore = board.types ?? [], stringBefore = board.string(forType: .string)
             let pasteStarted = clock.now
@@ -150,6 +152,7 @@ func insertionProbe() async {
                     report["readBeforePress"] = timing.readBeforePress
                     report["readAfterPressMs"] = timing.readAfterPressMs ?? NSNull()
                     report["clipboardBackAfterMs"] = timing.restoredAfterMs
+                    report["restoration"] = timing.restoration.rawValue
                 }
                 if undoPaste, confirmed {
                     try? await Task.sleep(for: .milliseconds(150))

@@ -56,7 +56,8 @@ if CommandLine.arguments.contains("--speech-safety-check") {
     dispatchMain()
 } else if CommandLine.arguments.contains("--insertion-probe") {
     Task { @MainActor in await insertionProbe() }
-    dispatchMain()
+    // The main run loop, as in the app: a paste's words are handed to the app that asks for them through it.
+    RunLoop.main.run()
 } else if CommandLine.arguments.contains("--audio-processes") {
     audioProcessList()
 } else if CommandLine.arguments.contains("--app-audio-tap-fixture") {

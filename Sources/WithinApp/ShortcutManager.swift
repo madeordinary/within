@@ -152,9 +152,11 @@ final class ShortcutManager {
                 .allSatisfy { !CGEventSource.keyState(.hidSystemState, key: $0) }
             // The event's own flags too: a modifier held when it was pressed may be up in hardware by the time a busy
             // main thread delivers it, and a quick Shift-tap of the key must not count as the key alone.
+            let own: NSEvent.ModifierFlags = switch binding.keyCode { case 59, 62: .control; case 58, 61: .option; case 55, 54: .command; default: .shift }
             let otherInEvent = [UInt16(54), 55, 56, 60, 58, 61, 59, 62].contains {
                 $0 != binding.keyCode && Self.modifierIsDown(keyCode: $0, eventFlags: event.modifierFlags.rawValue)
             } || event.modifierFlags.contains(.function)
+                || !event.modifierFlags.intersection([.shift, .control, .option, .command]).subtracting(own).isEmpty
             modifierGesture.down(isAlone: modifierIsAlone(binding) && noOtherKey && !otherInEvent)
             armModifierTimer(binding)
         } else if !down && modifierPressed {

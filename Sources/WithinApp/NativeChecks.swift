@@ -1854,7 +1854,7 @@ func nativeChecks(to output: URL) throws {
     let snapshot = try CompatibilityPaste.snapshot(board)
     board.clearContents(); board.setString("synthetic transcript", forType: .string)
     let lease = ClipboardLease(ownedChangeCount: board.changeCount)
-    let restored = CompatibilityPaste.restore(snapshot, to: board, lease: lease)
+    let restored = CompatibilityPaste.restore(snapshot, to: board, lease: lease) == .restored
     let roundtrip = restored && board.pasteboardItems?.count == 2
         && board.string(forType: .string) == "synthetic prior text"
         && board.pasteboardItems?.first?.data(forType: .rtf) == Data("{\\rtf1 synthetic prior text}".utf8)
@@ -1863,14 +1863,24 @@ func nativeChecks(to output: URL) throws {
     board.clearContents(); board.setString("temporary dictation", forType: .string)
     let oldLease = ClipboardLease(ownedChangeCount: board.changeCount)
     board.clearContents(); board.setString("new user copy", forType: .string)
-    _ = CompatibilityPaste.restore(old, to: board, lease: oldLease)
-    let userCopyPreserved = board.string(forType: .string) == "new user copy"
+    let userCopyPreserved = CompatibilityPaste.restore(old, to: board, lease: oldLease) == .superseded
+        && board.string(forType: .string) == "new user copy"
+    // A copied password (marked concealed) is never read into the snapshot, and is cleared rather than put back.
+    board.clearContents()
+    let secret = NSPasteboardItem(); secret.setString("synthetic password", forType: .string); secret.setData(Data(), forType: CompatibilityPaste.concealed)
+    guard board.writeObjects([secret]) else { throw CompatibilityPaste.Failure.writeFailed }
+    let privateSnapshot = try CompatibilityPaste.snapshot(board)
+    board.clearContents(); board.setString("temporary dictation", forType: .string)
+    let privateLease = ClipboardLease(ownedChangeCount: board.changeCount)
+    let privateCleared = privateSnapshot.isPrivate && privateSnapshot.items.isEmpty
+        && CompatibilityPaste.restore(privateSnapshot, to: board, lease: privateLease) == .privateCleared
+        && board.string(forType: .string) == nil && (board.pasteboardItems ?? []).isEmpty
     board.clearContents()
     board.setData(Data(repeating: 1, count: 8_388_609), forType: .init("public.data"))
     var oversizeRefused = false
     do { _ = try CompatibilityPaste.snapshot(board) } catch { oversizeRefused = true }
     let report: [String: Any] = ["syntheticNamedPasteboardOnly": true, "multiItemMultiFormatRestored": roundtrip, "restorationWriteSucceeded": restored,
-        "newUserCopyPreserved": userCopyPreserved, "oversizedSnapshotRefused": oversizeRefused,
+        "newUserCopyPreserved": userCopyPreserved, "privateClipboardClearedNotRestored": privateCleared, "oversizedSnapshotRefused": oversizeRefused,
         "accessibilityTimeoutsPassed": axTimeoutsPassed, "readinessStatesPassed": readinessPassed, "previewPreferencesUnchanged": previewPreferencesUnchanged,
         "modelInvalidationAndRepairPassed": invalidationPassed, "practiceLifecyclePassed": practiceLifecyclePassed,
         "busyFeedbackPassed": busyFeedbackPassed, "practiceRoutingPassed": routingPassed,
@@ -1962,7 +1972,7 @@ func nativeChecks(to output: URL) throws {
         "emptyDictionaryLeavesDictationUnchangedPassed": emptyDictionaryLeavesDictationUnchangedPassed,
         "dictionaryUnreadableLineShownPassed": dictionaryUnreadableLineShownPassed,
         "updatePreviewWithoutNetworkPassed": updatesPassed,
-        "allPassed": roundtrip && userCopyPreserved && oversizeRefused && axTimeoutsPassed && readinessPassed && previewPreferencesUnchanged && transitionsPassed && historyStorePassed && historyPolicyPassed && notesStorePassed && notesGuardsPassed && meetingsStorePassed && meetingPreviewPassed && meetingRefusesCapturePassed && meetingStartRefusalsPassed && meetingWordsHonest && meetingUnloadPassed && meetingsDefaultOffPassed && meetingUpkeepPassed && meetingsBackupChoicePassed && meetingsSpacePassed && meetingSettingsHiddenPassed && settingsPagePassed && typingFallbackPassed && pasteKeyPassed && heldWordsPassed && statusLinePassed && setupHistoryPassed && historyPlacesPassed && pillOutcomePassed && insertLastPassed && cleanupPassed && paletteContrastPassed && homeLayoutPassed && meetingMenuStatesPassed && meetingBackupsSwitchPassed && meetingBackupLaunchPassed && meetingRetentionChoicePassed && meetingFollowupsPassed && meetingRemindersPassed && meetingChecksReadNoAudioProcessListPassed && meetingIndicatorsPassed && dictionaryStorePassed && dictionaryProtectedPassed && dictionaryPreviewPassed && dictionaryRecoverySwitchPassed && dictionaryCopyOriginalPassed && dictionaryPracticeRestorePassed && emptyDictionaryLeavesDictationUnchangedPassed && dictionaryUnreadableLineShownPassed && updatesPassed,
+        "allPassed": roundtrip && userCopyPreserved && privateCleared && oversizeRefused && axTimeoutsPassed && readinessPassed && previewPreferencesUnchanged && transitionsPassed && historyStorePassed && historyPolicyPassed && notesStorePassed && notesGuardsPassed && meetingsStorePassed && meetingPreviewPassed && meetingRefusesCapturePassed && meetingStartRefusalsPassed && meetingWordsHonest && meetingUnloadPassed && meetingsDefaultOffPassed && meetingUpkeepPassed && meetingsBackupChoicePassed && meetingsSpacePassed && meetingSettingsHiddenPassed && settingsPagePassed && typingFallbackPassed && pasteKeyPassed && heldWordsPassed && statusLinePassed && setupHistoryPassed && historyPlacesPassed && pillOutcomePassed && insertLastPassed && cleanupPassed && paletteContrastPassed && homeLayoutPassed && meetingMenuStatesPassed && meetingBackupsSwitchPassed && meetingBackupLaunchPassed && meetingRetentionChoicePassed && meetingFollowupsPassed && meetingRemindersPassed && meetingChecksReadNoAudioProcessListPassed && meetingIndicatorsPassed && dictionaryStorePassed && dictionaryProtectedPassed && dictionaryPreviewPassed && dictionaryRecoverySwitchPassed && dictionaryCopyOriginalPassed && dictionaryPracticeRestorePassed && emptyDictionaryLeavesDictationUnchangedPassed && dictionaryUnreadableLineShownPassed && updatesPassed,
         "notTested": ["live note recording with a microphone", "note lock/sleep pause on a real Mac", "live history recording after real insertion", "physical custom shortcut events", "global paste shortcut", "live app insertion", "clipboard managers", "Universal Clipboard", "VoiceOver", "modal keyboard events", "login launch", "live dictation with dictionary entries in real apps", "dictionary editor, recovery switch, Home rows, Practice and Notes controls with VoiceOver", "Time Machine inclusion on a real backup", "Spotlight exclusion of the Dictionary.noindex folder", "Time Machine exclusion and Spotlight exclusion of the Meetings.noindex folder", "Open dictionary navigation from Home in the running app", "Home, History and Settings pages (including the Settings tabs) with VoiceOver and keyboard navigation", "Home review card Insert into the original field in a real app"],
         "meetingsNotTested": ["a meeting started, paused, resumed, finished, continued or discarded from the Meetings space in the running app",
             "keyboard-only and VoiceOver passes over the library, setup and meeting screen, including rotors, Read latest and the Fixed tag's action",
@@ -1998,7 +2008,7 @@ func nativeChecks(to output: URL) throws {
             "the status menu during a meeting and while a reminder shows, with Control-F8 and VoiceOver, including the spelled-out time and the changing status item description",
             "Discard Meeting… from the status menu while another app is in front"]]
     try writeReport(report, to: output)
-    guard roundtrip && userCopyPreserved && oversizeRefused && axTimeoutsPassed && readinessPassed && previewPreferencesUnchanged && transitionsPassed && historyStorePassed && historyPolicyPassed && notesStorePassed && notesGuardsPassed && meetingsStorePassed && meetingPreviewPassed && meetingRefusesCapturePassed && meetingStartRefusalsPassed && meetingWordsHonest && meetingUnloadPassed && meetingsDefaultOffPassed && meetingUpkeepPassed && meetingsBackupChoicePassed && meetingsSpacePassed && meetingSettingsHiddenPassed && settingsPagePassed && typingFallbackPassed && pasteKeyPassed && heldWordsPassed && statusLinePassed && setupHistoryPassed && historyPlacesPassed && pillOutcomePassed && insertLastPassed && cleanupPassed && paletteContrastPassed && homeLayoutPassed && meetingMenuStatesPassed && meetingBackupsSwitchPassed && meetingBackupLaunchPassed && meetingRetentionChoicePassed && meetingFollowupsPassed && meetingRemindersPassed && meetingChecksReadNoAudioProcessListPassed && meetingIndicatorsPassed && dictionaryStorePassed && dictionaryProtectedPassed && dictionaryPreviewPassed && dictionaryRecoverySwitchPassed && dictionaryCopyOriginalPassed && dictionaryPracticeRestorePassed && emptyDictionaryLeavesDictationUnchangedPassed && dictionaryUnreadableLineShownPassed && updatesPassed else { throw CompatibilityPaste.Failure.writeFailed }
+    guard roundtrip && userCopyPreserved && privateCleared && oversizeRefused && axTimeoutsPassed && readinessPassed && previewPreferencesUnchanged && transitionsPassed && historyStorePassed && historyPolicyPassed && notesStorePassed && notesGuardsPassed && meetingsStorePassed && meetingPreviewPassed && meetingRefusesCapturePassed && meetingStartRefusalsPassed && meetingWordsHonest && meetingUnloadPassed && meetingsDefaultOffPassed && meetingUpkeepPassed && meetingsBackupChoicePassed && meetingsSpacePassed && meetingSettingsHiddenPassed && settingsPagePassed && typingFallbackPassed && pasteKeyPassed && heldWordsPassed && statusLinePassed && setupHistoryPassed && historyPlacesPassed && pillOutcomePassed && insertLastPassed && cleanupPassed && paletteContrastPassed && homeLayoutPassed && meetingMenuStatesPassed && meetingBackupsSwitchPassed && meetingBackupLaunchPassed && meetingRetentionChoicePassed && meetingFollowupsPassed && meetingRemindersPassed && meetingChecksReadNoAudioProcessListPassed && meetingIndicatorsPassed && dictionaryStorePassed && dictionaryProtectedPassed && dictionaryPreviewPassed && dictionaryRecoverySwitchPassed && dictionaryCopyOriginalPassed && dictionaryPracticeRestorePassed && emptyDictionaryLeavesDictationUnchangedPassed && dictionaryUnreadableLineShownPassed && updatesPassed else { throw CompatibilityPaste.Failure.writeFailed }
 }
 
 /// One element of the accessibility tree as VoiceOver receives it.

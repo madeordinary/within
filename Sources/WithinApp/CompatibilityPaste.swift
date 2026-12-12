@@ -38,21 +38,23 @@ final class CompatibilityPaste {
         return Snapshot(items: items, changeCount: changeCount)
     }
 
-    /// False when the previous clipboard couldn't be put back whole.
-    static func restore(_ snapshot: Snapshot, to board: NSPasteboard, lease: ClipboardLease) -> Bool {
-        guard lease.mayRestore(currentChangeCount: board.changeCount) else { return true } // Respect a newer copy.
+    /// What became of the previous clipboard: put back, left alone because something newer was copied, cleared because it
+    /// was private, or not put back whole.
+    enum Restoration: String { case restored, superseded, privateCleared, failed }
+    static func restore(_ snapshot: Snapshot, to board: NSPasteboard, lease: ClipboardLease) -> Restoration {
+        guard lease.mayRestore(currentChangeCount: board.changeCount) else { return .superseded } // Respect a newer copy.
         // For this Mac only: whether the previous contents could go to other devices isn't known, so they don't.
         let clearCount = board.prepareForNewContents(with: .currentHostOnly)
         // A private clipboard stays cleared: putting a password back would outlast the clear its app scheduled.
-        guard !snapshot.isPrivate else { return true }
+        guard !snapshot.isPrivate else { return .privateCleared }
         var whole = true
         let items = snapshot.items.map { saved -> NSPasteboardItem in
             let item = NSPasteboardItem()
             for (type, data) in saved.representations where !item.setData(data, forType: type) { whole = false }
             return item
         }
-        guard board.changeCount == clearCount else { return true }
-        return (items.isEmpty || board.writeObjects(items)) && whole
+        guard board.changeCount == clearCount else { return .superseded }
+        return (items.isEmpty || board.writeObjects(items)) && whole ? .restored : .failed
     }
 
     /// The key that types "v" with Command held in the current keyboard layout: key code 9 on QWERTY, 47 on Dvorak,
@@ -168,7 +170,7 @@ final class CompatibilityPaste {
     static let readWindow = Duration.milliseconds(700)
     /// Content-free timing of the last paste, for the insertion probe: whether an app read the words before or after
     /// Command-V, and when the previous clipboard went back.
-    struct Timing { let readBeforePress: Bool; let readAfterPressMs: Int?; let restoredAfterMs: Int }
+    struct Timing { let readBeforePress: Bool; let readAfterPressMs: Int?; let restoredAfterMs: Int; let restoration: Restoration }
     private(set) static var lastTiming: Timing?
     /// Any key besides Caps Lock held right now: a modifier, or the paste key itself.
     static func keysHeld(pasteKey: CGKeyCode) -> Bool {
@@ -199,22 +201,21 @@ final class CompatibilityPaste {
         guard !inFlight else { return .notSent(.notAccepted, "Another paste was still finishing. Your words are here.") }
         inFlight = true
         defer { inFlight = false }
-        for _ in 0..<100 {
-            guard stillCurrent(), !Task.isCancelled else { return .notSent(.focusChanged, "Canceled before paste. Your words are here.") }
-            let flags = CGEventSource.flagsState(.combinedSessionState)
-            if flags.intersection([.maskShift, .maskControl, .maskAlternate, .maskCommand, .maskSecondaryFn]).isEmpty { break }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        let flags = CGEventSource.flagsState(.combinedSessionState)
-        guard flags.intersection([.maskShift, .maskControl, .maskAlternate, .maskCommand, .maskSecondaryFn]).isEmpty else {
-            return .notSent(.notAccepted, "A key was still held, so Within didn’t paste. Your words are here.")
-        }
-        guard stillCurrent(), !Task.isCancelled else { return .notSent(.focusChanged, "Canceled before paste. Your words are here.") }
-        if let reason = destination.blockReason() { return .notSent(reason, Self.explanation(reason)) }
         // Checked before the clipboard is touched: a fixed key code would send another shortcut on some layouts.
         guard let pasteKey = commandVKeyCode() else {
             return .notSent(.notAccepted, "Your keyboard layout has no Command-V key Within can use. Your words are here.")
         }
+        // Waits for the shortcut's keys to be released, including V after ⌃⌘V.
+        for _ in 0..<100 {
+            guard stillCurrent(), !Task.isCancelled else { return .notSent(.focusChanged, "Canceled before paste. Your words are here.") }
+            if !Self.keysHeld(pasteKey: pasteKey) { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        guard !Self.keysHeld(pasteKey: pasteKey) else {
+            return .notSent(.notAccepted, "A key was still held, so Within didn’t paste. Your words are here.")
+        }
+        guard stillCurrent(), !Task.isCancelled else { return .notSent(.focusChanged, "Canceled before paste. Your words are here.") }
+        if let reason = destination.blockReason() { return .notSent(reason, Self.explanation(reason)) }
         let board = NSPasteboard.general
         let saved: Snapshot
         do { saved = try snapshot(board) }
@@ -243,14 +244,17 @@ final class CompatibilityPaste {
         let lease = ClipboardLease(ownedChangeCount: clearCount)
         // Only Within's own item, unchanged since: a copy made in between is another app's and is left alone.
         let staged = { board.changeCount == clearCount && board.data(forType: marker) == token }
-        // Nothing went: the previous clipboard goes back, and the reason says so if it couldn't.
+        // Nothing went: the previous clipboard goes back, and the reason says so when it couldn't, or when it held a
+        // password, which is cleared rather than put back.
         func notSent(_ reason: RecoveryReason, _ detail: String) -> Outcome {
-            let back = restore(saved, to: board, lease: lease)
-            return .notSent(reason, back ? detail : detail + " " + AppModel.clipboardNotRestored)
+            switch restore(saved, to: board, lease: lease) {
+            case .restored, .superseded: return .notSent(reason, detail)
+            case .privateCleared: return .notSent(reason, detail + " " + Self.privateClipboardCleared)
+            case .failed: return .notSent(reason, detail + " " + AppModel.clipboardNotRestored)
+            }
         }
         guard board.writeObjects([item]), staged() else {
-            _ = restore(saved, to: board, lease: lease)
-            return .notSent(.notAccepted, "Within couldn’t put your words on the clipboard. Check your clipboard; your words are here.")
+            return notSent(.notAccepted, "Within couldn’t put your words on the clipboard. Your words are here.")
         }
         // From here the previous clipboard is out until restored; quitting waits for it.
         restoring += 1
@@ -266,10 +270,11 @@ final class CompatibilityPaste {
         if let reason = destination.quickBlockReason() { return notSent(reason, Self.explanation(reason)) }
         // Escape held right now means the person is canceling: nothing goes.
         if CGEventSource.keyState(.combinedSessionState, key: 53) { return notSent(.focusChanged, "Canceled before paste. Your words are here.") }
-        // A key pressed during the checks would join Command-V, and Within's own Command release would cut a held Command short.
-        if Self.keysHeld(pasteKey: pasteKey) { return notSent(.notAccepted, "A key was pressed just before paste, so Within didn’t paste. Your words are here.") }
         // The marker may only have been slow to read: restoration still checks that the item is Within's own.
         guard staged() else { return notSent(.notAccepted, "Your clipboard changed before paste. Your words are here.") }
+        // Last: a key pressed during the checks would join Command-V, and Within's own Command release would cut a held
+        // Command short.
+        if Self.keysHeld(pasteKey: pasteKey) { return notSent(.notAccepted, "A key was pressed just before paste, so Within didn’t paste. Your words are here.") }
         let pressed = ContinuousClock.now
         keys.forEach { $0.post(tap: .cghidEventTap) }
         sent()
@@ -284,15 +289,16 @@ final class CompatibilityPaste {
             proven = confirmed ? settled.after.flatMap { InsertionMemory.proven(inserted: text, before: before, after: $0) } : nil
         }
         if !confirmed { await waitForRead(of: offered, pressed: pressed) }
-        let restored = restore(saved, to: board, lease: lease)
+        let restoration = restore(saved, to: board, lease: lease)
         let reads = offered.readTimes()
         lastTiming = Timing(readBeforePress: reads.contains { $0 < pressed },
                             readAfterPressMs: reads.first { $0 >= pressed }.map { Int(pressed.duration(to: $0) / .milliseconds(1)) },
-                            restoredAfterMs: Int(pressed.duration(to: .now) / .milliseconds(1)))
+                            restoredAfterMs: Int(pressed.duration(to: .now) / .milliseconds(1)), restoration: restoration)
         withExtendedLifetime(offered) {}
-        return .pasted(written: text, confirmed: confirmed, memory: proven, clipboardRestored: restored)
+        return .pasted(written: text, confirmed: confirmed, memory: proven, clipboardRestored: restoration != .failed)
     }
 
+    static let privateClipboardCleared = "Your clipboard held a password, so Within cleared it rather than put it back."
     /// The review page's words for a refusal found by a destination check.
     static func explanation(_ reason: RecoveryReason) -> String {
         switch reason {
