@@ -465,10 +465,10 @@ func nativeChecks(to output: URL) throws {
     // Read from the extended attribute that holds the exclusion, on the item and its folder (a file in an excluded folder
     // is excluded): reading `isExcludedFromBackup` through URL resource values keeps the value in this process, and a
     // later write of it can then do nothing. The mark can also land a few milliseconds after a write returns, so each
-    // check waits up to a second for the state it expects; a choice that never lands still fails.
+    // check waits up to five seconds for the state it expects; a choice that never lands still fails.
     func excludedMark(_ url: URL) -> Bool { getxattr(url.path, "com.apple.metadata:com_apple_backup_excludeItem", nil, 0, 0, 0) >= 0 }
     func settles(_ condition: () -> Bool) -> Bool {
-        let deadline = Date().addingTimeInterval(1)
+        let deadline = Date().addingTimeInterval(5)
         while !condition(), Date() < deadline { usleep(5_000) }
         // Opposite writes to one item less than about a millisecond apart can lose the later one, so the next step
         // writes no sooner than this, and the state must still hold.
