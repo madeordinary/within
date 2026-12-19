@@ -1,5 +1,6 @@
 import CoreAudio
 import Foundation
+import WithinAppKit
 import WithinCore
 
 /// Plain Core Audio property reads shared by the tap and the developer probes.

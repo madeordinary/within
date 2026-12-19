@@ -1,4 +1,5 @@
 import Foundation
+import WithinAppKit
 import WithinCore
 
 /// Developer fixture check of the real downloader with a small, pinned subset

@@ -2,17 +2,18 @@ import Foundation
 import WithinCore
 
 /// What the model knows about the saved dictionary. Only a missing or loaded file is ever changed or saved.
-enum DictionaryState: Equatable { case missing, loaded, unreadable, newerVersion }
+public enum DictionaryState: Equatable { case missing, loaded, unreadable, newerVersion }
 
 /// The personal dictionary lives in one owner-only file on this Mac. The user wrote it, so it stays
 /// in Time Machine backups. Nothing is synced or uploaded. The model never saves over a file it couldn't
 /// read or one from a newer version; it can only set it aside or remove it. Removing is not a secure erase.
-struct DictionaryStore {
-    let directory: URL
-    enum Loaded: Equatable { case missing, loaded(PersonalDictionary), unreadable, newerVersion }
-    var file: URL { directory.appendingPathComponent("personal-dictionary.json") }
+public struct DictionaryStore {
+    public let directory: URL
+    public init(directory: URL) { self.directory = directory }
+    public enum Loaded: Equatable { case missing, loaded(PersonalDictionary), unreadable, newerVersion }
+    public var file: URL { directory.appendingPathComponent("personal-dictionary.json") }
 
-    func load() -> Loaded {
+    public func load() -> Loaded {
         for staging in stagingFiles() { try? FileManager.default.removeItem(at: staging) }
         // Only "no such file" is missing. A file in a folder Within can't search is unreadable, so it is never saved over.
         guard access(file.path, F_OK) == 0 else { return errno == ENOENT ? .missing : .unreadable }
@@ -26,7 +27,7 @@ struct DictionaryStore {
         }
     }
 
-    func save(_ dictionary: PersonalDictionary) throws {
+    public func save(_ dictionary: PersonalDictionary) throws {
         let manager = FileManager.default
         try manager.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
@@ -52,7 +53,7 @@ struct DictionaryStore {
 
     /// The file, every set-aside copy and every staging file. Tries them all, then reports the first failure.
     /// A folder that can't be listed is a failure, never an empty folder.
-    func removeAll() throws {
+    public func removeAll() throws {
         var failure: Error?
         for url in try files({ $0 == file.lastPathComponent || Self.isSetAside($0) || Self.isStaging($0) }) {
             do { try FileManager.default.removeItem(at: url) } catch { failure = failure ?? error }
@@ -61,7 +62,7 @@ struct DictionaryStore {
     }
 
     /// Keeps the file in the same folder under a name no other set-aside can take, still owner-only.
-    func setAside() throws -> URL {
+    @discardableResult public func setAside() throws -> URL {
         let day = DateFormatter()
         day.locale = Locale(identifier: "en_US_POSIX"); day.dateFormat = "yyyyMMdd"
         let target = directory.appendingPathComponent("personal-dictionary.unreadable-\(day.string(from: Date()))-\(UUID().uuidString).json")
@@ -70,9 +71,9 @@ struct DictionaryStore {
         return target
     }
 
-    func setAsideFiles() -> [URL] { (try? files(Self.isSetAside)) ?? [] }
+    public func setAsideFiles() -> [URL] { (try? files(Self.isSetAside)) ?? [] }
     /// What Show in Finder selects. A folder Within can't search hides the saved file, so the folder is selected instead.
-    func shownInFinder(setAside: Bool) -> [URL] {
+    public func shownInFinder(setAside: Bool) -> [URL] {
         let exists = { (url: URL) in FileManager.default.fileExists(atPath: url.path) }
         if setAside { return setAsideFiles().filter(exists) }
         return exists(file) ? [file] : exists(directory) ? [directory] : []

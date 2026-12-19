@@ -2,6 +2,7 @@ import AVFoundation
 import CoreAudio
 import Darwin
 import Foundation
+import WithinAppKit
 import WithinCore
 
 /// Developer-only: drives the real `MeetingController` headlessly with synthetic fixture audio and a temporary

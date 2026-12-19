@@ -3,19 +3,30 @@ import Carbon
 import WithinCore
 
 @MainActor
-final class CompatibilityPaste {
-    struct SavedItem { let representations: [(NSPasteboard.PasteboardType, Data)] }
-    enum Failure: Error { case cannotPreserve, changed, writeFailed }
+public final class CompatibilityPaste {
+    public struct SavedItem {
+        public let representations: [(NSPasteboard.PasteboardType, Data)]
+        public init(representations: [(NSPasteboard.PasteboardType, Data)]) { self.representations = representations }
+    }
+    public enum Failure: Error { case cannotPreserve, changed, writeFailed }
     /// `isPrivate`: the clipboard held content marked concealed or transient, such as a copied password. It is never
     /// read, and after the paste the clipboard is cleared rather than given it back.
-    struct Snapshot { let items: [SavedItem]; let changeCount: Int; var isPrivate = false }
-    static let transient = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
-    static let concealed = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
+    public struct Snapshot {
+        public let items: [SavedItem]
+        public let changeCount: Int
+        public var isPrivate: Bool
+        public init(items: [SavedItem], changeCount: Int, isPrivate: Bool = false) {
+            self.items = items; self.changeCount = changeCount; self.isPrivate = isPrivate
+        }
+    }
+    public static let transient = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
+    public static let concealed = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
+    public static let clipboardNotRestored = "Within couldn’t put your previous clipboard back."
 
     /// 32 MiB ceiling preserves Retina screenshots (`public.tiff` / `public.png`) while still bounding memory.
-    static let maxSnapshotBytes = 33_554_432
+    public static let maxSnapshotBytes = 33_554_432
 
-    static func snapshot(_ board: NSPasteboard) throws -> Snapshot {
+    public static func snapshot(_ board: NSPasteboard) throws -> Snapshot {
         let changeCount = board.changeCount
         // Nil is a read error, not an empty clipboard: clearing it would lose what's there.
         guard let original = board.pasteboardItems else { throw Failure.cannotPreserve }
@@ -44,8 +55,8 @@ final class CompatibilityPaste {
 
     /// What became of the previous clipboard: put back, left alone because something newer was copied, cleared because it
     /// was private, or not put back whole.
-    enum Restoration: String { case restored, superseded, privateCleared, failed }
-    static func restore(_ snapshot: Snapshot, to board: NSPasteboard, lease: ClipboardLease) -> Restoration {
+    public enum Restoration: String { case restored, superseded, privateCleared, failed }
+    public static func restore(_ snapshot: Snapshot, to board: NSPasteboard, lease: ClipboardLease) -> Restoration {
         guard lease.mayRestore(currentChangeCount: board.changeCount) else { return .superseded } // Respect a newer copy.
         // For this Mac only: whether the previous contents could go to other devices isn't known, so they don't.
         let clearCount = board.prepareForNewContents(with: .currentHostOnly)
@@ -67,7 +78,7 @@ final class CompatibilityPaste {
     /// 9 again on "Dvorak – QWERTY ⌘". Only when the active input source has no layout data of its own (such as some
     /// CJK input methods) does this fall back to the ASCII-capable layout macOS uses for shortcuts. A readable layout
     /// with no safe Command-V mapping returns nil instead of guessing another layout's physical key.
-    static func commandVKeyCode() -> CGKeyCode? {
+    public static func commandVKeyCode() -> CGKeyCode? {
         for copy in [TISCopyCurrentKeyboardLayoutInputSource, TISCopyCurrentASCIICapableKeyboardLayoutInputSource] {
             guard let source = copy()?.takeRetainedValue() else { continue }
             // The layout data belongs to the input source, which must outlive every read of it.
@@ -89,11 +100,11 @@ final class CompatibilityPaste {
 
     /// Keys whose code an app may act on directly, whatever a layout maps them to: Return, Tab, Space, Delete, Escape,
     /// keypad Enter, Forward Delete and the arrows. A paste never presses one of them.
-    static let actionKeys: Set<Int> = [36, 48, 49, 51, 53, 76, 117, 123, 124, 125, 126]
+    public static let actionKeys: Set<Int> = [36, 48, 49, 51, 53, 76, 117, 123, 124, 125, 126]
 
     /// The first key code, 0–127, whose character in this layout is `character` (letter case ignored), typed without
     /// starting a dead-key sequence. Action keys are skipped.
-    static func keyCode(typing character: Character, withCommand: Bool, layout: CFData) -> CGKeyCode? {
+    public static func keyCode(typing character: Character, withCommand: Bool, layout: CFData) -> CGKeyCode? {
         withExtendedLifetime(layout) {
             guard CFDataGetLength(layout) >= MemoryLayout<UCKeyboardLayout>.size, let bytes = CFDataGetBytePtr(layout) else { return nil }
             return bytes.withMemoryRebound(to: UCKeyboardLayout.self, capacity: 1) { keyboard -> CGKeyCode? in
@@ -114,20 +125,20 @@ final class CompatibilityPaste {
 
     /// Where a paste goes: the field Within found and watches, or, when no field could be used, the app and window
     /// that were in front.
-    @MainActor struct Destination {
-        let app: NSRunningApplication
+    @MainActor public struct Destination {
+        public let app: NSRunningApplication
         /// The app's focused window at the start, when it could be read: the paste needs that same window in front.
-        let window: AXUIElement?
+        public let window: AXUIElement?
         /// The field Within found, when there is one. Its length and selection, never its text, confirm the paste.
-        let target: AccessibilityTarget?
+        public let target: AccessibilityTarget?
 
-        init(target: AccessibilityTarget) { app = target.application; window = target.window; self.target = target }
-        init(app: NSRunningApplication, window: AXUIElement?) { self.app = app; self.window = window; target = nil }
+        public init(target: AccessibilityTarget) { app = target.application; window = target.window; self.target = target }
+        public init(app: NSRunningApplication, window: AXUIElement?) { self.app = app; self.window = window; target = nil }
 
         /// Nil while the paste may go ahead. With no field, the same app and the same window, read at the start, must be
         /// in front, and whatever is focused now must not be a protected field or one whose safety is unknown. A click
         /// inside that window chooses where the words go, as it would for a paste of your own.
-        func blockReason() -> RecoveryReason? {
+        public func blockReason() -> RecoveryReason? {
             if let target { return target.evidence(forCompatibilityPaste: true).blockReason }
             if let reason = quickBlockReason() { return reason }
             guard let window, let now = AccessibilityTarget.focusedWindow(of: app), CFEqual(now, window) else { return .focusChanged }
@@ -136,14 +147,14 @@ final class CompatibilityPaste {
 
         /// One quick read of what's focused, right before Command-V: the same window, and with a field, the same field.
         /// A slow check before it can't then let a click into another field take the words.
-        func focusStillSame() -> Bool {
+        public func focusStillSame() -> Bool {
             if let target { return target.focusUnchanged() }
             guard let window, let now = AccessibilityTarget.focusedWindow(of: app) else { return false }
             return CFEqual(now, window)
         }
 
         /// The checks with no Accessibility request, repeated right before Command-V goes.
-        func quickBlockReason() -> RecoveryReason? {
+        public func quickBlockReason() -> RecoveryReason? {
             if IsSecureEventInputEnabled() { return .secureField }
             guard AXIsProcessTrusted() else { return .permissionRequired }
             guard !app.isTerminated, NSApp.keyWindow == nil,
@@ -152,9 +163,9 @@ final class CompatibilityPaste {
         }
     }
 
-    enum RestorationState: Equatable { case restored, pending, failed }
+    public enum RestorationState: Equatable { case restored, pending, failed }
 
-    enum Outcome {
+    public enum Outcome {
         /// Command-V went to the app. `confirmed` when the field's length and selection showed the words arrive;
         /// `readObserved` when a pasteboard read occurred at or after Command-V (or the field confirmed); `memory` only
         /// when the snapshots also proved where the caret ended, for spacing the next dictation.
@@ -170,9 +181,9 @@ final class CompatibilityPaste {
     /// Pastes whose previous clipboard isn't back yet, and what waits for them, such as quitting.
     private static var restoring = 0
     private static var afterRestoring: [() -> Void] = []
-    static var restorationPending: Bool { restoring > 0 }
+    public static var restorationPending: Bool { restoring > 0 }
     /// Runs once every staged paste has put the previous clipboard back, at once if none is waiting.
-    static func whenRestored(_ action: @escaping () -> Void) {
+    public static func whenRestored(_ action: @escaping () -> Void) {
         if restoring == 0 { action() } else { afterRestoring.append(action) }
     }
     private static func finishRestoring() {
@@ -184,17 +195,22 @@ final class CompatibilityPaste {
         Task { @MainActor in waiting.forEach { $0() } }
     }
     /// Marks the item Within stages, so it can tell its own item from a copy made meanwhile.
-    static let marker = NSPasteboard.PasteboardType("com.madeordinary.within.paste")
+    public static let marker = NSPasteboard.PasteboardType("com.madeordinary.within.paste")
 
     /// How long the field gets to show the words, when Within can see it. When it can't, the previous clipboard goes back
     /// once the app has read the words (`PasteReadWait`).
-    static let readWindow = Duration.milliseconds(700)
+    public static let readWindow = Duration.milliseconds(700)
     /// Content-free timing of the last paste, for the insertion probe: whether an app read the words before or after
     /// Command-V, and when the previous clipboard went back.
-    struct Timing { let readBeforePress: Bool; let readAfterPressMs: Int?; let restoredAfterMs: Int; let restoration: Restoration }
-    private(set) static var lastTiming: Timing?
+    public struct Timing {
+        public let readBeforePress: Bool
+        public let readAfterPressMs: Int?
+        public let restoredAfterMs: Int
+        public let restoration: Restoration
+    }
+    public private(set) static var lastTiming: Timing?
     /// Any key besides Caps Lock held right now: a modifier, or the paste key itself.
-    static func keysHeld(pasteKey: CGKeyCode) -> Bool {
+    public static func keysHeld(pasteKey: CGKeyCode) -> Bool {
         let modifiers: CGEventFlags = [.maskShift, .maskControl, .maskAlternate, .maskCommand, .maskSecondaryFn]
         return !CGEventSource.flagsState(.combinedSessionState).intersection(modifiers).isEmpty
             || !CGEventSource.flagsState(.hidSystemState).intersection(modifiers).isEmpty
@@ -207,7 +223,7 @@ final class CompatibilityPaste {
     /// Command, the key, the key's release, then Command's release. Posting only the key with a Command flag left the
     /// window server believing Left Command was still held until the next real key: a later click became a ⌘-click,
     /// and Within's own modifier shortcut saw another key down and wouldn't start (live probe on the Mac mini, Dec 11).
-    static func commandShortcut(_ key: CGKeyCode) -> [CGEvent]? {
+    public static func commandShortcut(_ key: CGKeyCode) -> [CGEvent]? {
         let command: CGKeyCode = 55
         guard let commandDown = CGEvent(keyboardEventSource: nil, virtualKey: command, keyDown: true),
               let keyDown = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: true),
@@ -219,7 +235,7 @@ final class CompatibilityPaste {
     /// `sent` runs the moment Command-V goes: from then the paste can't be taken back.
     /// When `waitForRestoration` is false (default for dictation), returns as soon as the field confirms or an app
     /// reads the staged words, while clipboard restoration finishes in the background so back-to-back dictation stays snappy.
-    static func perform(text words: String, into destination: Destination, continuing memory: InsertionMemory? = nil,
+    public static func perform(text words: String, into destination: Destination, continuing memory: InsertionMemory? = nil,
                         stillCurrent: () -> Bool, sent: () -> Void = {},
                         waitForRestoration: Bool = false,
                         onRestoreFailed: (@MainActor () -> Void)? = nil) async -> Outcome {
@@ -287,7 +303,7 @@ final class CompatibilityPaste {
             switch restore(saved, to: board, lease: lease) {
             case .restored, .superseded: return .notSent(reason, detail)
             case .privateCleared: return .notSent(reason, detail + " " + Self.privateClipboardCleared)
-            case .failed: return .notSent(reason, detail + " " + AppModel.clipboardNotRestored)
+            case .failed: return .notSent(reason, detail + " " + Self.clipboardNotRestored)
             }
         }
         guard board.writeObjects([item]), staged() else {
@@ -372,9 +388,9 @@ final class CompatibilityPaste {
         return .pasted(written: text, confirmed: false, readObserved: true, memory: nil, restoration: .pending)
     }
 
-    static let privateClipboardCleared = "Your clipboard held private or temporary content, so Within cleared it rather than put it back."
+    public static let privateClipboardCleared = "Your clipboard held private or temporary content, so Within cleared it rather than put it back."
     /// The review page's words for a refusal found by a destination check.
-    static func explanation(_ reason: RecoveryReason) -> String {
+    public static func explanation(_ reason: RecoveryReason) -> String {
         switch reason {
         case .secureField: "A protected field was in front, so Within didn’t paste. Your words are here."
         case .permissionRequired: "Within needs Accessibility access to paste. Your words are here."
@@ -413,16 +429,16 @@ final class CompatibilityPaste {
 }
 
 /// The staged words, handed to an app only when it asks. Records when each read happened, never which app or what for.
-final class OfferedWords: NSObject, NSPasteboardItemDataProvider, @unchecked Sendable {
+public final class OfferedWords: NSObject, NSPasteboardItemDataProvider, @unchecked Sendable {
     private let text: String
     private let lock = NSLock()
     private var reads: [ContinuousClock.Instant] = []
-    init(_ text: String) { self.text = text }
-    func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
+    public init(_ text: String) { self.text = text }
+    public func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
         if item.setString(text, forType: type) {
             lock.withLock { reads.append(.now) }
         }
     }
-    func pasteboardFinishedWithDataProvider(_ pasteboard: NSPasteboard) {}
-    func readTimes() -> [ContinuousClock.Instant] { lock.withLock { reads } }
+    public func pasteboardFinishedWithDataProvider(_ pasteboard: NSPasteboard) {}
+    public func readTimes() -> [ContinuousClock.Instant] { lock.withLock { reads } }
 }

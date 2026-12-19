@@ -2,30 +2,30 @@ import Foundation
 import WithinCore
 
 /// Saved documents (notes, meetings): text only, one per file, sorted by last change.
-protocol LocalDocument: Codable, Equatable, Identifiable where ID == UUID {
+public protocol LocalDocument: Codable, Equatable, Identifiable where ID == UUID {
     var modified: Date { get }
     /// Whether a store of this kind keeps its folder out of Time Machine unless it is built otherwise.
     static var excludedFromBackup: Bool { get }
 }
 /// Notes are deliberate documents, so they stay in backups.
-extension Note: LocalDocument { static let excludedFromBackup = false }
+extension Note: LocalDocument { public static let excludedFromBackup = false }
 /// Meetings hold other people's words, and backed-up copies can't be recalled: out of backups unless the user
 /// turns backups on (owner answer to Q2: a switch, off by default).
-extension Meeting: LocalDocument { static let excludedFromBackup = true }
+extension Meeting: LocalDocument { public static let excludedFromBackup = true }
 
-typealias NotesStore = LocalDocumentStore<Note>
-typealias MeetingStore = LocalDocumentStore<Meeting>
+public typealias NotesStore = LocalDocumentStore<Note>
+public typealias MeetingStore = LocalDocumentStore<Meeting>
 
 /// Voice notes and meetings live as one owner-only JSON file each on this Mac. A folder kept out of backups
 /// is excluded before the first file is written. Nothing is synced or uploaded. Deleting one is not a
 /// secure erase of the disk.
-struct LocalDocumentStore<Document: LocalDocument> {
-    let directory: URL
+public struct LocalDocumentStore<Document: LocalDocument> {
+    public let directory: URL
     /// Whether this store keeps its folder out of Time Machine: set when the folder is created, and changed on an
     /// existing folder only by `applyBackupChoice()`, so a store built with an older choice never undoes a newer one.
-    let excludedFromBackup: Bool
+    public let excludedFromBackup: Bool
 
-    init(directory: URL, excludedFromBackup: Bool = Document.excludedFromBackup) {
+    public init(directory: URL, excludedFromBackup: Bool = Document.excludedFromBackup) {
         self.directory = directory; self.excludedFromBackup = excludedFromBackup
     }
 
@@ -35,7 +35,7 @@ struct LocalDocumentStore<Document: LocalDocument> {
     /// Also removes staging files a crash left behind, so call it before this process saves anything; a later
     /// read passes `sweepingStaging: false`, as a save may be writing one. A missing folder holds nothing yet;
     /// one that exists but can't be listed is `unlistable`, not empty.
-    func loadAll(sweepingStaging: Bool = true) -> (documents: [Document], unreadable: Int, unlistable: Bool) {
+    public func loadAll(sweepingStaging: Bool = true) -> (documents: [Document], unreadable: Int, unlistable: Bool) {
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else {
             return ([], 0, FileManager.default.fileExists(atPath: directory.path))
         }
@@ -51,7 +51,7 @@ struct LocalDocumentStore<Document: LocalDocument> {
     /// The owner-only folder. One this call creates (mkdir(2) says so) is out of backups, when the store excludes
     /// them, before anything else is done to it; if that can't be set, the still-empty folder is removed so the next
     /// save tries again. A folder made elsewhere keeps the backup choice it has.
-    func prepareDirectory() throws {
+    public func prepareDirectory() throws {
         let manager = FileManager.default
         try manager.createDirectory(at: directory.deletingLastPathComponent(), withIntermediateDirectories: true,
                                     attributes: [.posixPermissions: 0o700])
@@ -71,7 +71,7 @@ struct LocalDocumentStore<Document: LocalDocument> {
         try item.setResourceValues(values)
     }
 
-    func save(_ note: Document) throws {
+    public func save(_ note: Document) throws {
         let manager = FileManager.default
         try prepareDirectory()
         let data = try JSONEncoder().encode(note)
@@ -91,14 +91,14 @@ struct LocalDocumentStore<Document: LocalDocument> {
         }
     }
 
-    func delete(_ id: UUID) throws {
+    public func delete(_ id: UUID) throws {
         // Remove directly: a folder that can't be searched must fail, not look like an absent file.
         do { try FileManager.default.removeItem(at: file(for: id)) }
         catch CocoaError.fileNoSuchFile {}
     }
 }
 
-extension LocalDocumentStore where Document == Meeting {
+public extension LocalDocumentStore where Document == Meeting {
     /// The meetings folder under `base`. The `.noindex` name is meant to keep Spotlight out; that is
     /// unverified until the owner's Spotlight check.
     init(meetingsIn base: URL, excludedFromBackup: Bool = Meeting.excludedFromBackup) {
@@ -147,29 +147,33 @@ extension LocalDocumentStore where Document == Meeting {
 
 /// Saved meetings' upkeep, whatever the developer default says, and only on a folder that already exists: it never
 /// creates one, never starts capture and never writes a preference.
-enum MeetingUpkeep {
-    struct Result: Equatable {
+public enum MeetingUpkeep {
+    public struct Result: Equatable {
         /// Meeting files left, readable or not.
-        var saved = 0
-        var recovered = 0, deleted = 0, pruned = 0, failed = 0
-        var unlistable = false
+        public var saved = 0
+        public var recovered = 0, deleted = 0, pruned = 0, failed = 0
+        public var unlistable = false
         /// The meetings saved back as finished, still left after pruning: "to review" until opened in this run.
-        var recoveredIDs: [UUID] = []
+        public var recoveredIDs: [UUID] = []
         /// The backup choice couldn't be applied to the folder.
-        var backupFailed = false
+        public var backupFailed = false
+        public init(saved: Int = 0, recovered: Int = 0, deleted: Int = 0, pruned: Int = 0, failed: Int = 0, unlistable: Bool = false, recoveredIDs: [UUID] = [], backupFailed: Bool = false) {
+            self.saved = saved; self.recovered = recovered; self.deleted = deleted; self.pruned = pruned; self.failed = failed
+            self.unlistable = unlistable; self.recoveredIDs = recoveredIDs; self.backupFailed = backupFailed
+        }
     }
 
     /// At launch, before anything else uses the folder: the stored backup choice applied to it (it is written only
     /// when a folder is created, so this repairs a crash in between), crash leftovers swept, meetings a crash left
     /// open saved back as finished (or deleted when they hold nothing), then expired meetings deleted. Nil when there
     /// is no folder.
-    static func atLaunch(base: URL, retention: DocumentRetention, excludedFromBackup: Bool = Meeting.excludedFromBackup, now: Date) -> Result? {
+    public static func atLaunch(base: URL, retention: DocumentRetention, excludedFromBackup: Bool = Meeting.excludedFromBackup, now: Date) -> Result? {
         run(MeetingStore(meetingsIn: base, excludedFromBackup: excludedFromBackup), retention: retention, now: now, launch: true, keeping: [])
     }
 
     /// Hourly and when retention changes: expired finished meetings only, leaving staging files a save may be
     /// writing, the backup choice and `keeping` alone.
-    static func prune(base: URL, retention: DocumentRetention, excludedFromBackup: Bool = Meeting.excludedFromBackup, now: Date, keeping: Set<UUID>) -> Result? {
+    public static func prune(base: URL, retention: DocumentRetention, excludedFromBackup: Bool = Meeting.excludedFromBackup, now: Date, keeping: Set<UUID>) -> Result? {
         run(MeetingStore(meetingsIn: base, excludedFromBackup: excludedFromBackup), retention: retention, now: now, launch: false, keeping: keeping)
     }
 

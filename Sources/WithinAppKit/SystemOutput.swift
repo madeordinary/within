@@ -4,12 +4,12 @@ import WithinCore
 
 /// Public Core Audio access for the opt-in "mute while dictating" setting: the default
 /// output device's mute switch and which apps are playing or recording. Reads no audio.
-enum SystemOutput {
+public enum SystemOutput {
     private static func address(_ selector: AudioObjectPropertySelector, _ scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> AudioObjectPropertyAddress {
         AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
     }
 
-    static func defaultOutputDevice() -> AudioObjectID? {
+    public static func defaultOutputDevice() -> AudioObjectID? {
         var property = address(kAudioHardwarePropertyDefaultOutputDevice)
         var device = AudioObjectID(kAudioObjectUnknown)
         var size = UInt32(MemoryLayout<AudioObjectID>.size)
@@ -18,7 +18,7 @@ enum SystemOutput {
         return device
     }
 
-    static func uid(of device: AudioObjectID) -> String? {
+    public static func uid(of device: AudioObjectID) -> String? {
         var property = address(kAudioDevicePropertyDeviceUID)
         var uid: Unmanaged<CFString>?
         var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
@@ -26,7 +26,7 @@ enum SystemOutput {
         return uid?.takeRetainedValue() as String?
     }
 
-    static func device(forUID uid: String) -> AudioObjectID? {
+    public static func device(forUID uid: String) -> AudioObjectID? {
         var property = address(kAudioHardwarePropertyTranslateUIDToDevice)
         var qualifier = uid as CFString
         var device = AudioObjectID(kAudioObjectUnknown)
@@ -38,7 +38,7 @@ enum SystemOutput {
     }
 
     /// `nil` when the device has no settable output mute switch.
-    static func isMuted(_ device: AudioObjectID) -> Bool? {
+    public static func isMuted(_ device: AudioObjectID) -> Bool? {
         var property = address(kAudioDevicePropertyMute, kAudioDevicePropertyScopeOutput)
         guard AudioObjectHasProperty(device, &property) else { return nil }
         var muted: UInt32 = 0
@@ -46,18 +46,18 @@ enum SystemOutput {
         return AudioObjectGetPropertyData(device, &property, 0, nil, &size, &muted) == noErr ? muted != 0 : nil
     }
 
-    static func canMute(_ device: AudioObjectID) -> Bool {
+    public static func canMute(_ device: AudioObjectID) -> Bool {
         var property = address(kAudioDevicePropertyMute, kAudioDevicePropertyScopeOutput)
         var settable: DarwinBoolean = false
         return AudioObjectHasProperty(device, &property) && AudioObjectIsPropertySettable(device, &property, &settable) == noErr && settable.boolValue
     }
 
-    enum MuteWriteResult: Equatable { case confirmed, unconfirmed, failed }
+    public enum MuteWriteResult: Equatable { case confirmed, unconfirmed, failed }
 
     /// Writes the output mute switch and reads back the resulting state (with brief retries for CoreAudio lag).
     /// Returns `.confirmed` only when readback positively matches `muted`; `.unconfirmed` when the write succeeded
     /// but readback couldn't confirm it; `.failed` when `AudioObjectSetPropertyData` itself failed.
-    @discardableResult static func setMutedDetailed(_ device: AudioObjectID, _ muted: Bool) -> MuteWriteResult {
+    @discardableResult public static func setMutedDetailed(_ device: AudioObjectID, _ muted: Bool) -> MuteWriteResult {
         var property = address(kAudioDevicePropertyMute, kAudioDevicePropertyScopeOutput)
         var value: UInt32 = muted ? 1 : 0
         guard AudioObjectSetPropertyData(device, &property, 0, nil, UInt32(MemoryLayout<UInt32>.size), &value) == noErr else {
@@ -70,14 +70,14 @@ enum SystemOutput {
         return .unconfirmed
     }
 
-    @discardableResult static func setMuted(_ device: AudioObjectID, _ muted: Bool) -> Bool {
+    @discardableResult public static func setMuted(_ device: AudioObjectID, _ muted: Bool) -> Bool {
         setMutedDetailed(device, muted) == .confirmed
     }
 
     /// Audio clients by bundle ID with running input/output flags; nil when the process list cannot be read
     /// so callers conservatively skip muting rather than muting over an unseen call.
     /// An active process whose bundle ID or input flag can't be read is conservatively treated as active input.
-    static func audioClients() -> [AudioClientSnapshot]? {
+    public static func audioClients() -> [AudioClientSnapshot]? {
         var property = address(kAudioHardwarePropertyProcessObjectList)
         var size: UInt32 = 0
         guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &property, 0, nil, &size) == noErr else { return nil }

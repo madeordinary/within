@@ -1,5 +1,6 @@
 import CoreAudio
 import Foundation
+import WithinAppKit
 import WithinCore
 
 /// One capture seam for a meeting, so the developer fixture drives the real controller. A source starts once

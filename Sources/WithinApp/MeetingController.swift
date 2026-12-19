@@ -1,4 +1,5 @@
 import Foundation
+import WithinAppKit
 import WithinCore
 
 /// What a meeting needs from the app. AppModel adopts it; the developer fixture has its own. Every system

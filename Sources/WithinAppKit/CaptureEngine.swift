@@ -3,17 +3,22 @@ import AudioToolbox
 import CoreAudio
 import WithinCore
 
-struct MicrophoneDevice: Identifiable, Equatable {
-    let id: String
-    let objectID: AudioDeviceID
-    let name: String
-    var channelCount: Int = 1
-    var isBluetooth: Bool = false
-    var isBuiltIn: Bool = false
+public struct MicrophoneDevice: Identifiable, Equatable {
+    public let id: String
+    public let objectID: AudioDeviceID
+    public let name: String
+    public var channelCount: Int
+    public var isBluetooth: Bool
+    public var isBuiltIn: Bool
+    public init(id: String, objectID: AudioDeviceID, name: String, channelCount: Int = 1, isBluetooth: Bool = false, isBuiltIn: Bool = false) {
+        self.id = id; self.objectID = objectID; self.name = name
+        self.channelCount = channelCount; self.isBluetooth = isBluetooth; self.isBuiltIn = isBuiltIn
+    }
 }
 
 @MainActor
-final class CaptureEngine {
+public final class CaptureEngine {
+    public init() {}
     private var engine: AVAudioEngine?
     private var stoppedEngine: AVAudioEngine?
     private var stoppedDeviceUID: String?
@@ -24,14 +29,14 @@ final class CaptureEngine {
     private var mayReuseEngine = false
     private var tapInstalled = false
     private var configurationObserver: NSObjectProtocol?
-    var onConfigurationChanged: (() -> Void)?
-    private(set) var ring: AudioRing?
-    private(set) var sampleRate: Double = 0
-    private(set) var lastConfigurationChange: AudioConfigurationObservation?
+    public var onConfigurationChanged: (() -> Void)?
+    public private(set) var ring: AudioRing?
+    public private(set) var sampleRate: Double = 0
+    public private(set) var lastConfigurationChange: AudioConfigurationObservation?
 
-    func resetDiagnostics() { lastConfigurationChange = nil }
+    public func resetDiagnostics() { lastConfigurationChange = nil }
 
-    func start(deviceUID: String, channelIndex: Int = 0, limits: CaptureLimits = .dictation,
+    public func start(deviceUID: String, channelIndex: Int = 0, limits: CaptureLimits = .dictation,
                didReach: (RecordingStartupStage) -> Void = { _ in }) throws -> AudioRing {
         guard engine == nil, AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { throw CaptureFailure.permission }
         // Resolve the route again on every press, including the current system default.
@@ -146,11 +151,11 @@ final class CaptureEngine {
         return AudioObjectGetPropertyData(device, &address, 0, nil, &size, &alive) == noErr && alive != 0
     }
 
-    func preventReuse() {
+    public func preventReuse() {
         stoppedEngine = nil; stoppedDeviceUID = nil; stoppedDeviceID = nil; mayReuseEngine = false
     }
 
-    func stop(reusingStoppedEngine: Bool = true) {
+    public func stop(reusingStoppedEngine: Bool = true) {
         captureID = nil
         if let configurationObserver { NotificationCenter.default.removeObserver(configurationObserver); self.configurationObserver = nil }
         engine?.stop()
@@ -167,7 +172,7 @@ final class CaptureEngine {
     }
 
     /// Resolve just the requested route. Querying the picker also reads every device's display name.
-    static func inputDevice(forUID uid: String) -> AudioDeviceID? {
+    public static func inputDevice(forUID uid: String) -> AudioDeviceID? {
         let device: AudioDeviceID
         if uid.isEmpty {
             var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice,
@@ -213,7 +218,7 @@ final class CaptureEngine {
         return transport
     }
 
-    static func deviceInfo(forUID uid: String) -> MicrophoneDevice? {
+    public static func deviceInfo(forUID uid: String) -> MicrophoneDevice? {
         guard let id = inputDevice(forUID: uid) else { return nil }
         return makeDevice(id: id)
     }
@@ -235,7 +240,7 @@ final class CaptureEngine {
                                 isBluetooth: bluetooth, isBuiltIn: builtIn)
     }
 
-    static func devices() -> [MicrophoneDevice] {
+    public static func devices() -> [MicrophoneDevice] {
         var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
         var size: UInt32 = 0
         guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size) == noErr else { return [] }
@@ -245,4 +250,4 @@ final class CaptureEngine {
     }
 }
 
-enum CaptureFailure: Error { case permission, device, format, protectedInput, targetChanged }
+public enum CaptureFailure: Error { case permission, device, format, protectedInput, targetChanged }

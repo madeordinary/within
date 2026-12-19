@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import WithinAppKit
 import WithinCore
 
 /// Developer probe: after a delay, finds the text field in the app in front the way dictation does and reports

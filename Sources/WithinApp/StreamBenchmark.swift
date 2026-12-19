@@ -2,6 +2,7 @@ import Foundation
 import AVFoundation
 import CoreAudio
 import FluidAudio
+import WithinAppKit
 import WithinCore
 import Darwin
 

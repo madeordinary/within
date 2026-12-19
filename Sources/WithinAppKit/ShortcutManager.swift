@@ -3,15 +3,15 @@ import Carbon
 import WithinCore
 
 @MainActor
-final class ShortcutManager {
+public final class ShortcutManager {
     private var reference: EventHotKeyRef?
     private var handler: EventHandlerRef?
     private var handlerInstalled = false
-    var onDown: ((TimeInterval) -> Void)?
-    var onUp: ((TimeInterval) -> Void)?
-    var onTap: ((TimeInterval) -> Void)?
-    var onInterrupted: (() -> Void)?
-    var activationMode: (() -> ActivationMode)?
+    public var onDown: ((TimeInterval) -> Void)?
+    public var onUp: ((TimeInterval) -> Void)?
+    public var onTap: ((TimeInterval) -> Void)?
+    public var onInterrupted: (() -> Void)?
+    public var activationMode: (() -> ActivationMode)?
     private var registrationID: UInt32 = 10
     private var modifierGlobalMonitor: Any?
     private var modifierLocalMonitor: Any?
@@ -36,10 +36,10 @@ final class ShortcutManager {
     private var escapeReference: EventHotKeyRef?
     private var onEscape: (() -> Void)?
     /// Insert Last Dictation's shortcut, when the user turned it on.
-    var onInsertLast: (() -> Void)?
+    public var onInsertLast: (() -> Void)?
     private var insertLastReference: EventHotKeyRef?
 
-    init() {
+    public init() {
         var events = [EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
                       EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased))]
         handlerInstalled = InstallEventHandler(GetApplicationEventTarget(), { _, event, context -> OSStatus in
@@ -61,7 +61,7 @@ final class ShortcutManager {
             return noErr
         }, events.count, &events, Unmanaged.passUnretained(self).toOpaque(), &handler) == noErr
     }
-    func unregisterDictation() {
+    public func unregisterDictation() {
         registrationID &+= 1
         if let reference { UnregisterEventHotKey(reference); self.reference = nil }
         if let modifierGlobalMonitor { NSEvent.removeMonitor(modifierGlobalMonitor) }
@@ -70,7 +70,7 @@ final class ShortcutManager {
         stopModifierTimers()
         modifierGesture = ModifierShortcutGesture(); modifierPressed = false; missingReleaseSince = nil
     }
-    func register(_ binding: DictationShortcut) -> Bool {
+    public func register(_ binding: DictationShortcut) -> Bool {
         unregisterDictation()
         guard binding.isValid else { return false }
         if binding.isModifierOnly {
@@ -119,7 +119,7 @@ final class ShortcutManager {
     // releasing Right Control while Left Control is held; when neither side bit is set (remapped Caps Lock→Control,
     // Karabiner, QMK, KVMs), fall back to the aggregate modifier flag ONLY for `eventKeyCode` (or when `eventKeyCode`
     // is omitted) so the opposite side of the same modifier pair is never misreported as a second held modifier.
-    static func modifierIsDown(keyCode: UInt16, eventFlags: UInt, eventKeyCode: UInt16? = nil) -> Bool {
+    public static func modifierIsDown(keyCode: UInt16, eventFlags: UInt, eventKeyCode: UInt16? = nil) -> Bool {
         let masks: [UInt16: UInt] = [59: 0x1, 56: 0x2, 60: 0x4, 55: 0x8, 54: 0x10, 58: 0x20, 61: 0x40, 62: 0x2000]
         guard let mask = masks[keyCode] else { return false }
         if eventFlags & mask != 0 { return true }
@@ -135,7 +135,7 @@ final class ShortcutManager {
     }
 
     /// True only for bare Escape with no modifier keys held. Shared across both local and global monitors.
-    static func isBareEscape(_ event: NSEvent) -> Bool {
+    public static func isBareEscape(_ event: NSEvent) -> Bool {
         event.keyCode == 53 && event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
     }
     private func armModifierTimer(_ binding: DictationShortcut) {
@@ -252,7 +252,7 @@ final class ShortcutManager {
         case nil: break
         }
     }
-    func isHeld(_ binding: DictationShortcut) -> Bool {
+    public func isHeld(_ binding: DictationShortcut) -> Bool {
         guard CGEventSource.keyState(.hidSystemState, key: binding.keyCode) else { return false }
         // Only this manager owns modifier interruption/cancellation. The hold
         // watchdog must not race it by transcribing on an extra modifier.
@@ -260,7 +260,7 @@ final class ShortcutManager {
         let flags = Self.modifiers(CGEventSource.flagsState(.hidSystemState))
         return flags & binding.modifiers == binding.modifiers
     }
-    static func modifiers(_ flags: CGEventFlags) -> UInt8 {
+    public static func modifiers(_ flags: CGEventFlags) -> UInt8 {
         var value: UInt8 = 0
         if flags.contains(.maskCommand) { value |= DictationShortcut.command }
         if flags.contains(.maskAlternate) { value |= DictationShortcut.option }
@@ -268,14 +268,14 @@ final class ShortcutManager {
         if flags.contains(.maskShift) { value |= DictationShortcut.shift }
         return value
     }
-    func chordState(_ binding: DictationShortcut, source: CGEventSourceStateID = .hidSystemState) -> ShortcutChordState {
+    public func chordState(_ binding: DictationShortcut, source: CGEventSourceStateID = .hidSystemState) -> ShortcutChordState {
         // The release watchdog needs hardware state, not the session table
         // that also combines events posted by software.
         let flags = CGEventSource.flagsState(source)
         return ShortcutChordState(controlHeld: flags.contains(.maskControl), shiftHeld: flags.contains(.maskShift),
             triggerHeld: CGEventSource.keyState(source, key: binding.keyCode))
     }
-    func monitorEscape(_ action: @escaping () -> Void) {
+    public func monitorEscape(_ action: @escaping () -> Void) {
         stopEscapeMonitor()
         onEscape = action
         if RegisterEventHotKey(UInt32(kVK_Escape), 0, EventHotKeyID(signature: 0x57495448, id: 2), GetApplicationEventTarget(), 0, &escapeReference) == noErr { return }
@@ -287,7 +287,7 @@ final class ShortcutManager {
             }
         }
     }
-    func stopEscapeMonitor() {
+    public func stopEscapeMonitor() {
         if let escapeReference { UnregisterEventHotKey(escapeReference); self.escapeReference = nil }
         onEscape = nil
         if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }
@@ -295,7 +295,7 @@ final class ShortcutManager {
     }
     /// Control–Command and the key that types "v" in the current layout, registered exclusively: it fails when another
     /// app already owns the key, and no app can share it afterwards, so one press never reaches two apps.
-    func registerInsertLast(keyCode: CGKeyCode) -> Bool {
+    public func registerInsertLast(keyCode: CGKeyCode) -> Bool {
         unregisterInsertLast()
         guard RegisterEventHotKey(UInt32(keyCode), UInt32(controlKey | cmdKey), EventHotKeyID(signature: 0x57495448, id: 3),
                                   GetApplicationEventTarget(), OptionBits(kEventHotKeyExclusive), &insertLastReference) == noErr else {
@@ -303,10 +303,10 @@ final class ShortcutManager {
         }
         return true
     }
-    func unregisterInsertLast() {
+    public func unregisterInsertLast() {
         if let insertLastReference { UnregisterEventHotKey(insertLastReference); self.insertLastReference = nil }
     }
-    func shutdown() {
+    public func shutdown() {
         stopEscapeMonitor(); unregisterInsertLast()
         unregisterDictation()
         if let handler { RemoveEventHandler(handler); self.handler = nil }

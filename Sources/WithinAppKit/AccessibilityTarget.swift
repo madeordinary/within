@@ -5,30 +5,30 @@ import WithinCore
 
 /// Conservative adapter. Retains AX identities, never field values or window titles.
 @MainActor
-final class AccessibilityTarget {
-    let application: NSRunningApplication
-    let appElement: AXUIElement
-    let window: AXUIElement
-    let element: AXUIElement
+public final class AccessibilityTarget {
+    public let application: NSRunningApplication
+    public let appElement: AXUIElement
+    public let window: AXUIElement
+    public let element: AXUIElement
     private var observer: AXObserver?
-    private(set) var focusChanged = false
+    public private(set) var focusChanged = false
     /// Chromium-based apps can report a direct write as done without applying it, so their writes are checked.
-    let checksWrites: Bool
+    public let checksWrites: Bool
     /// The focused element's role at capture, such as AXTextArea. Not content.
-    let role: String?
+    public let role: String?
     /// A rich-text editor root in the app's top-level page: its own highest editable ancestor, with exactly one web
     /// area above it. A text box inside an embedded frame, such as an interactive artifact, has a second web area.
-    let editorRoot: Bool
+    public let editorRoot: Bool
 
-    var appName: String { capturedAppName ?? "Original app" }
+    public var appName: String { capturedAppName ?? "Original app" }
     /// The app's name as macOS showed it at capture, kept in case the app quits before the words arrive.
-    let capturedAppName: String?
+    public let capturedAppName: String?
 
     /// Message boxes verified live to drop a direct write and accept typed text: Claude's (an AXTextArea in
     /// com.anthropic.claudefordesktop). Typing goes nowhere else until a probe run validates another app.
-    static let typingApps: Set<String> = ["com.anthropic.claudefordesktop"]
+    public static let typingApps: Set<String> = ["com.anthropic.claudefordesktop"]
     /// Delivery types into this field instead of writing to it directly.
-    var typesInstead: Bool {
+    public var typesInstead: Bool {
         checksWrites && editorRoot && role == kAXTextAreaRole && application.bundleIdentifier.map(Self.typingApps.contains) == true
     }
 
@@ -48,7 +48,7 @@ final class AccessibilityTarget {
     /// `expected` is the app that was in front at the shortcut; capture fails if another app is in front now.
     /// `expectedWindow`, when it could be read at the shortcut, must still be that app's focused window: a switch to
     /// another window during the lookup fails the capture rather than moving the words there.
-    static func capture(expected: NSRunningApplication? = nil, expectedWindow: AXUIElement? = nil, allowUnsupported: Bool = false,
+    public static func capture(expected: NSRunningApplication? = nil, expectedWindow: AXUIElement? = nil, allowUnsupported: Bool = false,
                         budget: Duration = .milliseconds(650)) -> Result<(target: AccessibilityTarget, canReplaceSelection: Bool), TargetError> {
         guard !IsSecureEventInputEnabled() else { return .failure(.blocked(.secureField)) }
         guard AXIsProcessTrusted() else { return .failure(.blocked(.permissionRequired)) }
@@ -83,7 +83,7 @@ final class AccessibilityTarget {
         return .success((target, evidence.canReplaceSelection))
     }
 
-    func evidence(ignoreFocusHistory: Bool = false, forCompatibilityPaste: Bool = false) -> TargetEvidence {
+    public func evidence(ignoreFocusHistory: Bool = false, forCompatibilityPaste: Bool = false) -> TargetEvidence {
         guard !IsSecureEventInputEnabled() else { return .init(secure: true) }
         guard AXIsProcessTrusted() else { return .init(permissionGranted: false) }
         let pass = AXReadPass()
@@ -94,7 +94,7 @@ final class AccessibilityTarget {
 
     /// One quick read of the app's focus, right before a paste: still this window and this field, and no focus change
     /// noticed since. False when it can't be read in time.
-    func focusUnchanged() -> Bool {
+    public func focusUnchanged() -> Bool {
         guard !focusChanged, !application.isTerminated else { return false }
         let pass = AXReadPass(deadline: .now.advanced(by: .milliseconds(250)))
         guard let focus = Self.focusedPair(in: appElement, pass: pass), !pass.stalled else { return false }
@@ -133,7 +133,7 @@ final class AccessibilityTarget {
         )
     }
 
-    func replaceSelection(with text: String) -> Bool {
+    public func replaceSelection(with text: String) -> Bool {
         // Revalidate again as close as possible to the write. AX does not offer an atomic
         // focus-and-write transaction; the remaining race is a Phase 0 test requirement.
         guard evidence().blockReason == nil else { return false }
@@ -142,7 +142,7 @@ final class AccessibilityTarget {
 
     /// The field's length and selection, never its text. Empty when the app doesn't report them; nil when it didn't
     /// answer in time, which is not the same as not supporting them.
-    func snapshot() -> FieldSnapshot? {
+    public func snapshot() -> FieldSnapshot? {
         let pass = AXReadPass(deadline: .now.advanced(by: .milliseconds(250)))
         var snapshot = FieldSnapshot()
         var count: CFTypeRef?
@@ -157,7 +157,7 @@ final class AccessibilityTarget {
         return pass.stalled ? nil : snapshot
     }
 
-    func restoreOriginalTarget() -> Bool {
+    public func restoreOriginalTarget() -> Bool {
         stopObserving()
         let pass = AXReadPass()
         guard AXIsProcessTrusted(), !application.isTerminated,
@@ -170,10 +170,10 @@ final class AccessibilityTarget {
         return true
     }
 
-    func markFocusChanged() { focusChanged = true }
+    public func markFocusChanged() { focusChanged = true }
 
     /// After an explicit Return has refocused the field, watch it again so typing stops if focus moves.
-    @discardableResult func resumeObserving() -> Bool {
+    @discardableResult public func resumeObserving() -> Bool {
         stopObserving(); focusChanged = false
         return startObserving(pass: AXReadPass(deadline: .now.advanced(by: .milliseconds(250))))
     }
@@ -181,7 +181,7 @@ final class AccessibilityTarget {
     /// With no checked field: what stops a paste into this app, judged from whatever is focused in it now. Nothing
     /// focused, or an element with no text role, lets it go; a text field must be known not to be protected. An app
     /// that doesn't answer in time stops it, since its focused field can't be checked.
-    static func pasteBlockWithoutField(in app: NSRunningApplication) -> RecoveryReason? {
+    public static func pasteBlockWithoutField(in app: NSRunningApplication) -> RecoveryReason? {
         let pass = AXReadPass(deadline: .now.advanced(by: .milliseconds(650)))
         let axApp = AXUIElementCreateApplication(app.processIdentifier)
         var value: CFTypeRef?
@@ -199,7 +199,7 @@ final class AccessibilityTarget {
     }
 
     /// The app's focused window, readable before an Electron app's web content tree is.
-    static func focusedWindow(of app: NSRunningApplication) -> AXUIElement? {
+    public static func focusedWindow(of app: NSRunningApplication) -> AXUIElement? {
         let element = AXUIElementCreateApplication(app.processIdentifier)
         return AXReadPass(deadline: .now.advanced(by: .milliseconds(150))).element(element, kAXFocusedWindowAttribute)
     }
@@ -207,7 +207,7 @@ final class AccessibilityTarget {
     /// The observer's callback holds an unretained pointer to this target, so the observer must never outlive it.
     isolated deinit { stopObserving() }
 
-    func stopObserving() {
+    public func stopObserving() {
         guard let observer else { return }
         CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
         self.observer = nil
@@ -241,16 +241,16 @@ final class AccessibilityTarget {
 
 /// Limit waits on each distinct AX object and across a target inspection. An unresponsive
 /// provider ends the pass, including any single-attribute fallback, before capture or insertion.
-final class AXReadPass {
+public final class AXReadPass {
     private let deadline: ContinuousClock.Instant
     private var failedRequest = false
-    var stalled: Bool { failedRequest || ContinuousClock.now >= deadline }
+    public var stalled: Bool { failedRequest || ContinuousClock.now >= deadline }
 
-    init(deadline: ContinuousClock.Instant = .now.advanced(by: .milliseconds(650))) {
+    public init(deadline: ContinuousClock.Instant = .now.advanced(by: .milliseconds(650))) {
         self.deadline = deadline
     }
 
-    func request(_ object: AXUIElement, _ operation: () -> AXError) -> AXError {
+    public func request(_ object: AXUIElement, _ operation: () -> AXError) -> AXError {
         let remaining = ContinuousClock.now.duration(to: deadline)
         guard !failedRequest, remaining > .zero else { return .cannotComplete }
         let parts = remaining.components
@@ -268,7 +268,7 @@ final class AXReadPass {
 
     /// Whether the element or anything above it is a protected field: nil when unknown. Only text roles are judged,
     /// unless `anyRole`, for an element focused with no field to check.
-    func secureStatus(_ element: AXUIElement, anyRole: Bool = false) -> Bool? {
+    public func secureStatus(_ element: AXUIElement, anyRole: Bool = false) -> Bool? {
         guard let role = string(element, kAXRoleAttribute),
               anyRole || [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(role) else { return nil }
         var cursor: AXUIElement? = element
@@ -292,12 +292,12 @@ final class AXReadPass {
         return nil
     }
 
-    func role(_ element: AXUIElement) -> String? { string(element, kAXRoleAttribute) }
+    public func role(_ element: AXUIElement) -> String? { string(element, kAXRoleAttribute) }
 
     /// The element is its own highest editable ancestor (a rich-text editor root, not a form field inside one) and
     /// exactly one web area sits above it (the top-level page, not an embedded frame), confirmed all the way to the
     /// window or application root. Roles only, never content.
-    func isTopLevelEditorRoot(_ target: AXUIElement) -> Bool {
+    public func isTopLevelEditorRoot(_ target: AXUIElement) -> Bool {
         guard let highest = element(target, "AXHighestEditableAncestor"), CFEqual(highest, target) else { return false }
         var webAreas = 0, reachedRoot = false, cursor: AXUIElement? = target
         for _ in 0..<80 {
@@ -311,7 +311,7 @@ final class AXReadPass {
         return reachedRoot && webAreas == 1 && !stalled
     }
 
-    func element(_ element: AXUIElement, _ attribute: String) -> AXUIElement? {
+    public func element(_ element: AXUIElement, _ attribute: String) -> AXUIElement? {
         var value: CFTypeRef?
         guard request(element, { AXUIElementCopyAttributeValue(element, attribute as CFString, &value) }) == .success,
               let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
@@ -326,7 +326,7 @@ final class AXReadPass {
     }
 }
 
-enum TargetError: Error {
+public enum TargetError: Error {
     case blocked(RecoveryReason)
     /// The app answered, and nothing in it is focused.
     case noFocus
@@ -336,7 +336,7 @@ enum TargetError: Error {
 /// Electron apps and Chromium browsers. They build their accessibility tree only once an assistive app asks,
 /// so until then they report no focused text field, and they can accept a direct write without applying it.
 @MainActor
-enum ChromiumApps {
+public enum ChromiumApps {
     private static var known: [URL: Bool] = [:]
     /// When Within first set Electron's switch on each launch, and what the app answered.
     private static var woken: [String: (at: ContinuousClock.Instant, result: AXError)] = [:]
@@ -348,19 +348,19 @@ enum ChromiumApps {
 
     /// True only shortly after Within itself switched on an Electron app's tree, while it may still be building.
     /// Chrome answers that the switch is unsupported, so its tree is never expected to appear.
-    static func mayStillBeWaking(_ app: NSRunningApplication, within window: Duration) -> Bool {
+    public static func mayStillBeWaking(_ app: NSRunningApplication, within window: Duration) -> Bool {
         guard let wake = woken[key(app)], wake.result != .attributeUnsupported else { return false }
         return wake.at.duration(to: .now) < window
     }
-    static func wakeResult(_ app: NSRunningApplication) -> AXError? { woken[key(app)]?.result }
+    public static func wakeResult(_ app: NSRunningApplication) -> AXError? { woken[key(app)]?.result }
     /// When the window for finding a field after this launch's wake-up closes; a later shortcut never extends it.
-    static func wakeDeadline(_ app: NSRunningApplication, window: Duration) -> ContinuousClock.Instant? {
+    public static func wakeDeadline(_ app: NSRunningApplication, window: Duration) -> ContinuousClock.Instant? {
         woken[key(app)].map { $0.at.advanced(by: window) }
     }
 
     /// Recognized by the renderer helper that every Chromium-based bundle ships, for Electron directly in
     /// Contents/Frameworks and for browsers inside their framework's Helpers folder.
-    static func contains(_ app: NSRunningApplication) -> Bool {
+    public static func contains(_ app: NSRunningApplication) -> Bool {
         // A verified app counts whatever its bundle can be read as, so its writes are always checked.
         if app.bundleIdentifier.map(AccessibilityTarget.typingApps.contains) == true { return true }
         guard let bundle = app.bundleURL?.standardizedFileURL else { return false }
@@ -371,7 +371,7 @@ enum ChromiumApps {
     }
 
     /// Pre-warms the Chromium bundle cache off the main actor when an app activates so shortcut press never blocks on disk I/O.
-    static func prewarm(_ app: NSRunningApplication) {
+    public static func prewarm(_ app: NSRunningApplication) {
         if app.bundleIdentifier.map(AccessibilityTarget.typingApps.contains) == true { return }
         guard let bundle = app.bundleURL?.standardizedFileURL, known[bundle] == nil else { return }
         Task.detached(priority: .utility) {
@@ -382,7 +382,7 @@ enum ChromiumApps {
 
     /// Sets Electron's documented switch for assistive apps, once per process. Chromium browsers don't
     /// support it and answer that the attribute is unsupported, which changes nothing.
-    static func wake(_ app: NSRunningApplication, element: AXUIElement) {
+    public static func wake(_ app: NSRunningApplication, element: AXUIElement) {
         let key = key(app)
         guard woken[key] == nil else { return }
         let pass = AXReadPass(deadline: .now.advanced(by: .milliseconds(150)))
@@ -395,13 +395,16 @@ enum ChromiumApps {
 /// What a checked delivery into a Chromium-based app achieved.
 /// A delivery's result: what happened, the words actually written (with any leading space), and, only when the field's
 /// length and caret proved the write, what to remember for spacing the next dictation into the same field.
-struct Delivery {
-    let outcome: CheckedInsert
-    let written: String
-    var memory: InsertionMemory? = nil
+public struct Delivery {
+    public let outcome: CheckedInsert
+    public let written: String
+    public var memory: InsertionMemory?
+    public init(outcome: CheckedInsert, written: String, memory: InsertionMemory? = nil) {
+        self.outcome = outcome; self.written = written; self.memory = memory
+    }
 }
 
-enum CheckedInsert: Equatable {
+public enum CheckedInsert: Equatable {
     /// The field changed exactly as the words would change it.
     case confirmed
     /// Something was sent, but the field didn't show the expected change. The words may be there.
@@ -410,7 +413,7 @@ enum CheckedInsert: Equatable {
     case notApplied(RecoveryReason)
 }
 
-extension AccessibilityTarget {
+public extension AccessibilityTarget {
     /// Delivery into a Chromium-based app. A field on the verified typing list gets typed text; any other gets a direct
     /// write checked against its length and selection. A write that isn't confirmed is uncertain, never "nothing
     /// typed", because a renderer may still apply it later.

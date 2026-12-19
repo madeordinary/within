@@ -1,6 +1,7 @@
 import AppKit
 import Carbon
 import SwiftUI
+import WithinAppKit
 import WithinCore
 
 /// A named fixture pasteboard that refuses every write, for the copy-failure paths.

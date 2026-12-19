@@ -1,23 +1,31 @@
 import Foundation
 import WithinCore
 
-struct ModelProgress: Sendable { let completedBytes: Int64; let totalBytes: Int64; let file: Int; let count: Int }
+public struct ModelProgress: Sendable {
+    public let completedBytes: Int64
+    public let totalBytes: Int64
+    public let file: Int
+    public let count: Int
+    public init(completedBytes: Int64, totalBytes: Int64, file: Int, count: Int) {
+        self.completedBytes = completedBytes; self.totalBytes = totalBytes; self.file = file; self.count = count
+    }
+}
 
-actor ModelStore {
-    let manifest: ModelManifest
-    let base: URL
-    var directory: URL { base.appendingPathComponent("Models/parakeet-tdt-0.6b-v3-coreml", isDirectory: true) }
+public actor ModelStore {
+    public let manifest: ModelManifest
+    public let base: URL
+    public var directory: URL { base.appendingPathComponent("Models/parakeet-tdt-0.6b-v3-coreml", isDirectory: true) }
     private var stagingDirectory: URL { base.appendingPathComponent("Model Downloads/\(manifest.revision)", isDirectory: true) }
-    init(manifest: ModelManifest, base: URL) { self.manifest = manifest; self.base = base }
+    public init(manifest: ModelManifest, base: URL) { self.manifest = manifest; self.base = base }
 
-    func isInstalled() -> Bool { FileManager.default.fileExists(atPath: directory.path) }
-    func verify() throws { try ModelIntegrity.verify(manifest, at: directory) }
+    public func isInstalled() -> Bool { FileManager.default.fileExists(atPath: directory.path) }
+    public func verify() throws { try ModelIntegrity.verify(manifest, at: directory) }
 
     /// Downloads every pinned manifest file with HTTP Range resume and transient retries, verifies each file's SHA-256
     /// once, moves the staged model atomically into place, and returns a verified proof so the first load avoids a
     /// redundant full re-hash. Explicit cancellation removes staging; network errors keep partial files for resume.
     @discardableResult
-    func install(progress: @Sendable @escaping (ModelProgress) -> Void) async throws -> VerifiedModelProof {
+    public func install(progress: @Sendable @escaping (ModelProgress) -> Void) async throws -> VerifiedModelProof {
         try manifest.validate()
         let fm = FileManager.default
         // Check before downloading so we never transfer 632 MB into an already-installed folder.
@@ -179,7 +187,7 @@ actor ModelStore {
         }
     }
 
-    func hasPartialDownload() -> Bool {
+    public func hasPartialDownload() -> Bool {
         guard !isInstalled() else { return false }
         let fm = FileManager.default
         guard fm.fileExists(atPath: stagingDirectory.path),
@@ -187,21 +195,21 @@ actor ModelStore {
         return !contents.isEmpty
     }
 
-    func clearPartialDownload() throws {
+    public func clearPartialDownload() throws {
         let fm = FileManager.default
         if fm.fileExists(atPath: stagingDirectory.path) {
             try fm.removeItem(at: stagingDirectory)
         }
     }
 
-    func remove() throws {
+    public func remove() throws {
         if isInstalled() { try FileManager.default.removeItem(at: directory) }
         try? FileManager.default.removeItem(at: stagingDirectory)
     }
 
     /// Removes stale download folders from older revisions while keeping an in-progress download for the current
     /// pinned revision so retrying after a relaunch resumes instead of re-downloading 632 MB.
-    func cleanInterruptedDownloads() throws {
+    public func cleanInterruptedDownloads() throws {
         let fm = FileManager.default
         let parent = base.appendingPathComponent("Model Downloads", isDirectory: true)
         guard fm.fileExists(atPath: parent.path),
@@ -212,12 +220,12 @@ actor ModelStore {
     }
 }
 
-enum ModelStoreError: Error { case download, alreadyInstalled, insufficientSpace }
+public enum ModelStoreError: Error { case download, alreadyInstalled, insufficientSpace }
 
 /// A delegate-driven streaming transfer writes validated chunks directly into the `.withinpart` file so
 /// mid-file interruptions preserve bytes on disk for true HTTP Range resume, while enforcing redirect host
 /// boundaries, Content-Range verification, and strict total-byte caps.
-final class ModelDownloadBoundary: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+public final class ModelDownloadBoundary: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private let partFile: URL
     private let existingBytes: Int64
     private let expectedTotalBytes: Int64
@@ -268,12 +276,12 @@ final class ModelDownloadBoundary: NSObject, URLSessionDataDelegate, @unchecked 
         if shouldCancel { waiting?.resume(throwing: CancellationError()) }
         else { waiting?.resume(with: result) }
     }
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+    public func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         completionHandler(request.url.map(NetworkBoundary.permitsModelDownload) == true ? request : nil)
     }
     /// Validates `Content-Range: bytes <start>-<end>/<total>` for resumed 206 responses.
-    private static func validContentRange(_ header: String?, expectedStart: Int64, expectedTotal: Int64) -> Bool {
+    public static func validContentRange(_ header: String?, expectedStart: Int64, expectedTotal: Int64) -> Bool {
         guard let header else { return false }
         let trimmed = header.trimmingCharacters(in: .whitespaces)
         guard trimmed.lowercased().hasPrefix("bytes ") else { return false }
@@ -284,7 +292,7 @@ final class ModelDownloadBoundary: NSObject, URLSessionDataDelegate, @unchecked 
         guard bounds.count == 2, let start = Int64(bounds[0]), let end = Int64(bounds[1]) else { return false }
         return start == expectedStart && end == expectedTotal - 1
     }
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+    public func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         guard let http = response as? HTTPURLResponse,
               let finalURL = http.url, NetworkBoundary.permitsModelDownload(finalURL) else {
@@ -329,7 +337,7 @@ final class ModelDownloadBoundary: NSObject, URLSessionDataDelegate, @unchecked 
             completionHandler(.cancel); complete(.failure(ModelStoreError.download))
         }
     }
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+    public func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         lock.lock()
         guard !canceled, let handle = fileHandle else { lock.unlock(); return }
         let nextTotal = totalBytesWritten + Int64(data.count)
@@ -354,7 +362,7 @@ final class ModelDownloadBoundary: NSObject, URLSessionDataDelegate, @unchecked 
         lock.unlock()
         if report { progress(nextTotal) }
     }
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+    public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         if let error {
             complete(.failure(error))
         } else {

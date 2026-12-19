@@ -4,18 +4,19 @@ import WithinCore
 /// Optional dictation history lives in one owner-only file on this Mac.
 /// The folder is excluded from Time Machine; nothing here is synced or uploaded.
 /// Removing entries rewrites or deletes the file; it is not a secure erase of the disk.
-struct HistoryStore {
-    let directory: URL
+public struct HistoryStore {
+    public let directory: URL
+    public init(directory: URL) { self.directory = directory }
     private var file: URL { directory.appendingPathComponent("dictation-history.json") }
 
     /// Whether a history file exists, without reading it; nil when that can't be told, such as for an unreadable folder.
-    var fileExists: Bool? {
+    public var fileExists: Bool? {
         do { _ = try FileManager.default.attributesOfItem(atPath: file.path); return true }
         catch let error as CocoaError where error.code == .fileReadNoSuchFile { return false }
         catch { return nil }
     }
 
-    func load() throws -> [HistoryEntry] {
+    public func load() throws -> [HistoryEntry] {
         let data: Data
         do { data = try Data(contentsOf: file) }
         catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile { return [] }
@@ -25,7 +26,7 @@ struct HistoryStore {
 
     /// Moves an unreadable history file aside under a unique owner-only name in the same backup-excluded folder
     /// so a user who chooses to start fresh doesn't silently destroy data that might still be recoverable.
-    @discardableResult func setAside() throws -> URL {
+    @discardableResult public func setAside() throws -> URL {
         let day = DateFormatter()
         day.locale = Locale(identifier: "en_US_POSIX"); day.dateFormat = "yyyyMMdd"
         let target = directory.appendingPathComponent("dictation-history.unreadable-\(day.string(from: Date()))-\(UUID().uuidString).json")
@@ -34,16 +35,16 @@ struct HistoryStore {
         return target
     }
 
-    static func isSetAside(_ name: String) -> Bool {
+    public static func isSetAside(_ name: String) -> Bool {
         name.hasPrefix("dictation-history.unreadable-") && name.hasSuffix(".json")
     }
-    static func isStaging(_ name: String) -> Bool {
+    public static func isStaging(_ name: String) -> Bool {
         name.hasPrefix(".dictation-history-") && name.hasSuffix(".tmp")
     }
-    func setAsideFiles() -> [URL] {
+    public func setAsideFiles() -> [URL] {
         (try? matchingFiles(Self.isSetAside)) ?? []
     }
-    func shownInFinder(setAside: Bool = false) -> [URL] {
+    public func shownInFinder(setAside: Bool = false) -> [URL] {
         let manager = FileManager.default
         if setAside { return setAsideFiles().filter { manager.fileExists(atPath: $0.path) } }
         if manager.fileExists(atPath: file.path) { return [file] }
@@ -59,7 +60,7 @@ struct HistoryStore {
     }
 
     /// Removes only set-aside unreadable copies, reporting the first failure if any cannot be removed.
-    func removeSetAsideFiles() throws {
+    public func removeSetAsideFiles() throws {
         var failure: Error?
         for url in try matchingFiles(Self.isSetAside) {
             do { try FileManager.default.removeItem(at: url) } catch { failure = failure ?? error }
@@ -69,7 +70,7 @@ struct HistoryStore {
 
     /// A staging file left by an exit mid-save holds a full earlier copy; it never outlives the next save, clear or launch.
     /// Throws when the folder exists but can't be listed or a leftover can't be removed.
-    func removeLeftovers() throws {
+    public func removeLeftovers() throws {
         let manager = FileManager.default
         let names: [String]
         do { names = try manager.contentsOfDirectory(atPath: directory.path) }
@@ -79,7 +80,7 @@ struct HistoryStore {
         }
     }
 
-    func save(_ entries: [HistoryEntry]) throws {
+    public func save(_ entries: [HistoryEntry]) throws {
         try removeLeftovers()
         // Empty saves remove only the active history file, preserving any set-aside unreadable backups
         // until the user explicitly chooses Clear history, History off, or Delete copies.
@@ -108,7 +109,7 @@ struct HistoryStore {
     }
 
     /// Removes only the active history file and staging leftovers, leaving set-aside unreadable backups intact.
-    func removeCurrentFile() throws {
+    public func removeCurrentFile() throws {
         try removeLeftovers()
         do { try FileManager.default.removeItem(at: file) }
         catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {}
@@ -116,7 +117,7 @@ struct HistoryStore {
 
     /// Succeeds only when the history file, every set-aside copy, and every staging leftover are gone:
     /// a folder that can't be read is a failure, not "nothing there".
-    func removeAll() throws {
+    public func removeAll() throws {
         var failure: Error?
         for url in try matchingFiles({ $0 == file.lastPathComponent || Self.isSetAside($0) || Self.isStaging($0) }) {
             do { try FileManager.default.removeItem(at: url) } catch { failure = failure ?? error }

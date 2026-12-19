@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import WithinAppKit
 import WithinCore
 
 /// Settings → Dictionary, behind the developer default. Every change is a discrete action the model saves;

@@ -12,10 +12,12 @@ let package = Package(
                       checksum: "4c2e48a3e50ebcc2c88a58a4c7264a1a99c3c31857ce754357afb9cdb323022a"),
         .target(name: "WithinAudioBuffer", publicHeadersPath: "include"),
         .target(name: "WithinCore", dependencies: ["WithinAudioBuffer"]),
-        .executableTarget(name: "WithinApp", dependencies: ["WithinCore", "Sparkle", .product(name: "FluidAudio", package: "FluidAudio")],
+        .target(name: "WithinAppKit", dependencies: ["WithinCore"]),
+        .executableTarget(name: "WithinApp", dependencies: ["WithinCore", "WithinAppKit", "Sparkle", .product(name: "FluidAudio", package: "FluidAudio")],
                           resources: [.process("Resources")],
                           linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]),
-        .testTarget(name: "WithinCoreTests", dependencies: ["WithinCore"])
+        .testTarget(name: "WithinCoreTests", dependencies: ["WithinCore"]),
+        .testTarget(name: "WithinAppKitTests", dependencies: ["WithinAppKit", "WithinCore"])
     ],
     swiftLanguageModes: [.v5]
 )
