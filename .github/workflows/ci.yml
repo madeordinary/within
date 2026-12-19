@@ -12,10 +12,14 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Select Swift 6.2 toolchain (Xcode 26+)
+      - name: Select newest Swift 6.2+ toolchain (Xcode 26+)
         run: |
+          sw_vers
+          ls -ld /Applications/Xcode*.app || true
           selected=""
-          for app in /Applications/Xcode_26*.app /Applications/Xcode_27*.app /Applications/Xcode.app; do
+          # Pick the highest-versioned Swift 6.2+ Xcode so SDK and TSan runtime match the runner OS.
+          candidates="$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -Vr || true)"
+          for app in $candidates /Applications/Xcode.app; do
             if [ -d "$app/Contents/Developer" ]; then
               if "$app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift" --version | grep -qE 'Swift version (6\.[2-9]|[7-9]\.)'; then
                 selected="$app/Contents/Developer"
@@ -27,6 +31,7 @@ jobs:
             echo "No Xcode with Swift 6.2+ found on runner." >&2
             exit 1
           fi
+          echo "Selected DEVELOPER_DIR=$selected"
           sudo xcode-select -s "$selected"
           echo "DEVELOPER_DIR=$selected" >> "$GITHUB_ENV"
           DEVELOPER_DIR="$selected" swift --version
