@@ -89,7 +89,9 @@ size_t within_ring_pop(WithinRing *r, float *output, size_t capacity) {
 }
 void within_ring_close(WithinRing *r) {
     int running = 0;
-    atomic_compare_exchange_strong_explicit(&r->status, &running, 1, memory_order_release, memory_order_relaxed);
+    // seq_cst pairs with atomic_fetch_add(&r->writers, 1) / atomic_load(&r->status)
+    // in within_ring_push and within_ring_status so an in-flight writer is always seen.
+    atomic_compare_exchange_strong_explicit(&r->status, &running, 1, memory_order_seq_cst, memory_order_relaxed);
 }
 int within_ring_status(const WithinRing *r) {
     int status = atomic_load(&r->status);

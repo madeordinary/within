@@ -20,10 +20,10 @@ enum SystemOutput {
 
     static func uid(of device: AudioObjectID) -> String? {
         var property = address(kAudioDevicePropertyDeviceUID)
-        var uid: CFString? = nil
-        var size = UInt32(MemoryLayout<CFString?>.size)
+        var uid: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
         guard AudioObjectGetPropertyData(device, &property, 0, nil, &size, &uid) == noErr else { return nil }
-        return uid as String?
+        return uid?.takeRetainedValue() as String?
     }
 
     static func device(forUID uid: String) -> AudioObjectID? {
@@ -55,10 +55,13 @@ enum SystemOutput {
     @discardableResult static func setMuted(_ device: AudioObjectID, _ muted: Bool) -> Bool {
         var property = address(kAudioDevicePropertyMute, kAudioDevicePropertyScopeOutput)
         var value: UInt32 = muted ? 1 : 0
-        return AudioObjectSetPropertyData(device, &property, 0, nil, UInt32(MemoryLayout<UInt32>.size), &value) == noErr
+        guard AudioObjectSetPropertyData(device, &property, 0, nil, UInt32(MemoryLayout<UInt32>.size), &value) == noErr else { return false }
+        return (isMuted(device) ?? muted) == muted
     }
 
     /// Audio clients by bundle ID with running input/output flags; empty where unsupported.
+    /// An active process whose bundle ID can't be read is still included with an empty ID so
+    /// an unbundled call helper using the microphone isn't silently ignored.
     static func audioClients() -> [AudioClientSnapshot] {
         var property = address(kAudioHardwarePropertyProcessObjectList)
         var size: UInt32 = 0
@@ -66,17 +69,21 @@ enum SystemOutput {
         var objects = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
         guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &property, 0, nil, &size, &objects) == noErr else { return [] }
         return objects.compactMap { object in
-            var bundleProperty = address(kAudioProcessPropertyBundleID)
-            var bundle: CFString? = nil
-            var bundleSize = UInt32(MemoryLayout<CFString?>.size)
-            guard AudioObjectGetPropertyData(object, &bundleProperty, 0, nil, &bundleSize, &bundle) == noErr, let id = bundle as String? else { return nil }
             func flag(_ selector: AudioObjectPropertySelector) -> Bool {
                 var flagProperty = address(selector)
                 var value: UInt32 = 0
                 var valueSize = UInt32(MemoryLayout<UInt32>.size)
                 return AudioObjectGetPropertyData(object, &flagProperty, 0, nil, &valueSize, &value) == noErr && value != 0
             }
-            return AudioClientSnapshot(bundleID: id, runningInput: flag(kAudioProcessPropertyIsRunningInput), runningOutput: flag(kAudioProcessPropertyIsRunningOutput))
+            var bundleProperty = address(kAudioProcessPropertyBundleID)
+            var bundle: Unmanaged<CFString>?
+            var bundleSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+            let id: String? = AudioObjectGetPropertyData(object, &bundleProperty, 0, nil, &bundleSize, &bundle) == noErr
+                ? bundle?.takeRetainedValue() as String? : nil
+            let runningInput = flag(kAudioProcessPropertyIsRunningInput)
+            let runningOutput = flag(kAudioProcessPropertyIsRunningOutput)
+            guard id != nil || runningInput || runningOutput else { return nil }
+            return AudioClientSnapshot(bundleID: id ?? "", runningInput: runningInput, runningOutput: runningOutput)
         }
     }
 }

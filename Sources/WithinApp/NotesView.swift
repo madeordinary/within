@@ -10,7 +10,7 @@ struct NotesView: View {
             noteList.frame(width: 250)
             Divider()
             if let note = model.selectedNote {
-                NoteEditor(model: model, note: note)
+                NoteEditor(model: model, note: note).id(note.id)
             } else {
                 emptyState
             }
@@ -32,6 +32,10 @@ struct NotesView: View {
                     TextField("Search notes", text: $query).textFieldStyle(.plain).accessibilityLabel("Search notes")
                 }.font(.system(size: 12)).padding(.horizontal, 10).padding(.vertical, 6)
                     .withinCapsuleWell()
+            }
+            if !model.notesMessage.isEmpty, model.selectedNote == nil {
+                Text(model.notesMessage).font(.system(size: 11)).foregroundStyle(Palette.warning)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             ScrollView {
                 VStack(spacing: 2) {
@@ -128,7 +132,10 @@ struct NoteEditor: View {
                         .help(meeting ? AppModel.meetingNoteRefusal : "")
                     Text(model.selectedInputName).font(.system(size: 12)).foregroundStyle(Palette.secondary).lineLimit(1)
                     Spacer()
-                    if !model.unsavedNoteIDs.contains(note.id) {
+                    if model.savingNoteIDs.contains(note.id) {
+                        Label("Saving…", systemImage: "clock").font(.system(size: 11)).foregroundStyle(Palette.secondary)
+                            .lineLimit(1).fixedSize()
+                    } else if !model.unsavedNoteIDs.contains(note.id) {
                         Label("Saved on this Mac", systemImage: "lock.shield").font(.system(size: 11)).foregroundStyle(Palette.secondary)
                             .lineLimit(1).fixedSize()
                     }

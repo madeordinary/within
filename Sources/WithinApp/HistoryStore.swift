@@ -16,8 +16,28 @@ struct HistoryStore {
     }
 
     func load() throws -> [HistoryEntry] {
-        guard FileManager.default.fileExists(atPath: file.path) else { return [] }
-        return try JSONDecoder().decode([HistoryEntry].self, from: Data(contentsOf: file))
+        let data: Data
+        do { data = try Data(contentsOf: file) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile { return [] }
+        catch let error as POSIXError where error.code == .ENOENT { return [] }
+        return try JSONDecoder().decode([HistoryEntry].self, from: data)
+    }
+
+    /// Moves an unreadable history file aside under a unique owner-only name in the same backup-excluded folder
+    /// so a user who chooses to start fresh doesn't silently destroy data that might still be recoverable.
+    @discardableResult func setAside() throws -> URL {
+        let day = DateFormatter()
+        day.locale = Locale(identifier: "en_US_POSIX"); day.dateFormat = "yyyyMMdd"
+        let target = directory.appendingPathComponent("dictation-history.unreadable-\(day.string(from: Date()))-\(UUID().uuidString).json")
+        guard rename(file.path, target.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
+        return target
+    }
+
+    func shownInFinder() -> [URL] {
+        let manager = FileManager.default
+        if manager.fileExists(atPath: file.path) { return [file] }
+        return manager.fileExists(atPath: directory.path) ? [directory] : []
     }
 
     /// A staging file left by an exit mid-save holds a full earlier copy; it never outlives the next save, clear or launch.

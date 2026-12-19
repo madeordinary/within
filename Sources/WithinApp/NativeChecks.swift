@@ -231,8 +231,17 @@ func nativeChecks(to output: URL) throws {
     let reloaded = try historyStore.load() == sample
     let noStagingLeft = try FileManager.default.contentsOfDirectory(atPath: historyFolder.path) == ["dictation-history.json"]
     try historyStore.save([])
-    let historyStorePassed = fileMode == 0o600 && folderMode == 0o700 && excludedFromBackup && reloaded && noStagingLeft
+    // Corrupt/unreadable file throws on load (never looks empty) and setAside moves it aside owner-only.
+    let corruptBytes = Data("{not valid json".utf8)
+    try FileManager.default.createDirectory(at: historyFolder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    try corruptBytes.write(to: historyFile)
+    let corruptRejected = (try? historyStore.load()) == nil
+    let setAsideURL = try historyStore.setAside()
+    let setAsidePreserved = (try? Data(contentsOf: setAsideURL)) == corruptBytes
         && !FileManager.default.fileExists(atPath: historyFile.path)
+        && ((try? FileManager.default.attributesOfItem(atPath: setAsideURL.path)[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+    let historyStorePassed = fileMode == 0o600 && folderMode == 0o700 && excludedFromBackup && reloaded && noStagingLeft
+        && corruptRejected && setAsidePreserved
     // Previews never save history; choosing Off clears the in-memory list, shorter retention prunes it.
     let historyPreview = fixture("history")
     let fixtureCount = historyPreview.history.count

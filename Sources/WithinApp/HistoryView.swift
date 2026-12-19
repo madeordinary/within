@@ -138,7 +138,20 @@ struct HistorySection: View {
             }
             if keeping && !model.history.isEmpty { filters }
             if !model.historyMessage.isEmpty {
-                Text(model.historyMessage).font(.system(size: 11)).foregroundStyle(Palette.secondary)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(model.historyMessage).font(.system(size: 12))
+                        .foregroundStyle(model.historyUnreadable || model.historyDeletionPending ? Palette.warning : Palette.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if model.historyUnreadable {
+                        HStack(spacing: 8) {
+                            Button("Try again") { model.retryLoadingHistory() }.quietAction()
+                            Button("Show in Finder") { model.showHistoryInFinder() }.quietAction()
+                            Button("Start fresh") { model.startFreshHistory() }.quietAction()
+                        }
+                    } else if model.historyDeletionPending {
+                        Button("Try removing again") { model.retryDeletingHistory() }.quietAction()
+                    }
+                }
             }
             if model.historyNeedsReconfirmation && keeping {
                 HistoryReconfirmCard(model: model, openSettings: openSettings)

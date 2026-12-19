@@ -39,6 +39,11 @@ final class OutputMuteTests: XCTestCase {
         XCTAssertTrue(OutputMutePolicy.shouldMute(enabled: true, clients: clients, selfBundleID: me, deviceAlreadyMuted: false))
     }
 
+    func testUnbundledInputClientIsConservativelyTreatedAsACall() {
+        let clients = [client("", input: true, output: false), client("com.spotify.client", output: true)]
+        XCTAssertFalse(OutputMutePolicy.shouldMute(enabled: true, clients: clients, selfBundleID: me, deviceAlreadyMuted: false))
+    }
+
     func testRestoresOnlyWhatWithinMutedAndIsStillMuted() {
         let record = OutputMuteRecord(deviceUID: "speakers", mutedAt: now)
         XCTAssertTrue(OutputMutePolicy.shouldRestore(record: record, deviceStillMuted: true))

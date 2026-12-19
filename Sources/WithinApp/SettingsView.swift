@@ -393,6 +393,14 @@ struct SettingsView: View {
                     row("Mute this Mac’s sound while dictating", detail: "When another app is playing, Within silences your Mac’s sound while you dictate and turns it back on when you stop. Videos and music keep playing silently. Within skips muting when it detects a call using the microphone as dictation starts.") {
                         Toggle("Mute this Mac’s sound while dictating", isOn: $model.muteOutputWhileDictating).labelsHidden().toggleStyle(.switch)
                     }
+                    if model.outputMuteRestorePending {
+                        HStack(spacing: 8) {
+                            Label("Within couldn’t unmute the output device it muted yet.", systemImage: "speaker.slash")
+                                .font(.system(size: 11)).foregroundStyle(Palette.warning)
+                            Spacer(minLength: 8)
+                            Button("Restore sound") { model.retryRestoreOutput() }.quietAction()
+                        }
+                    }
                 }.withinSurface(padding: 16)
             case "History":
                 heading("Your dictation history", detail: "Saved only on this Mac, left out of Time Machine backups and never uploaded.")
@@ -407,9 +415,13 @@ struct SettingsView: View {
                         .font(.system(size: 12)).foregroundStyle(Palette.secondary)
                 }.withinSurface()
                 VStack(alignment: .leading, spacing: 12) {
-                    row(model.history.count == 1 ? "1 saved dictation" : "\(model.history.count) saved dictations",
-                        detail: "Deleting removes words from Within’s history file. Like other deleted files, it isn’t a secure erase of the disk.") {
-                        Button("Clear history…", role: .destructive) { confirmingClear = true }.quietAction().disabled(model.history.isEmpty)
+                    row(model.historyDeletionPending ? "Previously saved dictations still on disk" : (model.history.count == 1 ? "1 saved dictation" : "\(model.history.count) saved dictations"),
+                        detail: model.historyDeletionPending ? "History is off, but Within couldn’t remove the old history file yet." : "Deleting removes words from Within’s history file. Like other deleted files, it isn’t a secure erase of the disk.") {
+                        if model.historyDeletionPending {
+                            Button("Try removing again") { model.retryDeletingHistory() }.quietAction()
+                        } else {
+                            Button("Clear history…", role: .destructive) { confirmingClear = true }.quietAction().disabled(model.history.isEmpty || model.historyUnreadable)
+                        }
                     }
                 }.withinSurface(padding: 16)
             case "Privacy":

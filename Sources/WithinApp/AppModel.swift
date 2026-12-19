@@ -178,7 +178,7 @@ final class AppModel: ObservableObject {
     private var updateInstaller: UpdateInstaller?
     var readyToInstallUpdate: Bool {
         phase == .ready && heldWords.isEmpty && !workerBusy && !modelBusy && !editingShortcut && !insertingLast && !meetings.isOpen && !meetingNeedsSaveToQuit
-            && unsavedNoteIDs.isEmpty && noteSaveTasks.isEmpty
+            && unsavedNoteIDs.isEmpty && noteSaveTasks.isEmpty && !historyUnsaved && !historyDeletionPending
     }
 
     let manifest: ModelManifest
@@ -260,6 +260,16 @@ final class AppModel: ObservableObject {
     @Published private(set) var recoveryAppName: String?
     /// The last History write failed, so what's in memory may not be on disk.
     private(set) var historyUnsaved = false
+    /// An existing history file couldn't be read; Within refuses to overwrite it until retried or explicitly set aside.
+    @Published private(set) var historyUnreadable = false
+    /// History was turned off, but removing the previously saved history file failed and still needs a retry.
+    @Published private(set) var historyDeletionPending = false
+    /// Notes with a pending debounced edit write not yet flushed to disk.
+    @Published private(set) var savingNoteIDs: Set<UUID> = []
+    /// An output device Within muted couldn't be unmuted yet (e.g. temporarily disconnected); Settings offers a retry.
+    @Published private(set) var outputMuteRestorePending = false
+    private var outputMutedForSession = false
+    private var noteCheckpointed = false
     /// A failed Copy of earlier words, shown on the review page.
     @Published private(set) var heldMessage = ""
     private var worker: Task<Void, Never>?
@@ -471,6 +481,11 @@ final class AppModel: ObservableObject {
             if meetings.isOpen { meetings.microphoneChanged(); return }
             guard phase == .recording else { return }
             lastErrorCode = "audio_input_interrupted"
+            if isRecordingNote {
+                pendingNoteGap = pendingNoteGap ?? "Paused because the microphone changed"
+                stop(cause: .inputChanged)
+                return
+            }
             forcedRecovery = "Audio input was interrupted. Review the words captured before it stopped."; stop(cause: .inputChanged)
         }
         shortcut.onInsertLast = { [weak self] in self?.insertLast() }
@@ -778,11 +793,12 @@ final class AppModel: ObservableObject {
                 if let target, target.evidence(forCompatibilityPaste: pasteChosenForSession).blockReason != nil { throw CaptureFailure.targetChanged }
                 if let plan = pasteWithoutField, pasteWithoutFieldLeft || plan.quickBlockReason() != nil { throw CaptureFailure.targetChanged }
                 startupDiagnostics.mark(.targetRechecked)
+                // Mute before capture starts so initial buffers don't pick up playing media.
+                if !practice { muteOutputIfNeeded() }
                 let ring = try capture.start(deviceUID: microphoneUID) { self.startupDiagnostics.mark($0) }
                 let rate = capture.sampleRate
                 activeRing = ring; activeRate = rate
-                guard session.recording(id) else { capture.stop(); throw CancellationError() }
-                if !practice { muteOutputIfNeeded() }
+                guard session.recording(id) else { capture.stop(); restoreOutputIfNeeded(); throw CancellationError() }
                 message = "Starting microphone…"; notify()
                 startupDiagnostics.mark(.recordingPublished)
                 startPulse(ring: ring, sampleRate: rate, id: id)
@@ -955,9 +971,12 @@ final class AppModel: ObservableObject {
         if !isRecordingNote { deliveryDiagnostics.begin(cause: cause) }
         capture.stop(); pulse?.cancel(); pulse = nil
         if !isRecordingNote { deliveryDiagnostics.mark(.captureStopped) }
+        let mutedForThisSession = outputMutedForSession
         restoreOutputIfNeeded()
         if !isRecordingNote { recordStop(cause, hardwareChord: hardwareChord) }
-        _ = session.stopped(id); playCue(start: false); level = 0; message = "Finishing on this Mac…"; notify(); announce("Recording stopped. Transcribing")
+        _ = session.stopped(id)
+        if !mutedForThisSession { playCue(start: false) }
+        level = 0; message = "Finishing on this Mac…"; notify(); announce("Recording stopped. Transcribing")
     }
     func cancel() { cancel(cause: .cancelButton) }
     func cancel(cause: RecordingStopCause) {
@@ -1478,7 +1497,7 @@ final class AppModel: ObservableObject {
     func setRecentDictation(_ text: String, sessionID: UUID, dictatedAt: Date = Date(), app: String? = nil, outcome: HistoryOutcome? = nil) {
         recentDictationExpiry?.cancel(); recentDictationExpiry = nil
         recentDictation = RecentDictation(text: text, sessionID: sessionID, app: app, outcome: outcome,
-                                          keptInHistory: outcome != nil && historyRetention?.keepsHistory == true)
+                                          keptInHistory: outcome != nil && historyRetention?.keepsHistory == true && !historyUnsaved && !historyUnreadable)
         recentDictatedAt = recentDictation == nil ? nil : dictatedAt
         if recentDictation != nil {
             recentDictationExpiry = Task { [weak self] in
@@ -1956,24 +1975,61 @@ final class AppModel: ObservableObject {
               OutputMutePolicy.shouldMute(enabled: true, clients: SystemOutput.audioClients(), selfBundleID: selfBundleID, deviceAlreadyMuted: muted) else { return }
         // Record before muting so a crash between the two still leaves a recovery path.
         outputMuteRecord = OutputMuteRecord(deviceUID: uid, mutedAt: Date())
-        if !SystemOutput.setMuted(device, true) { outputMuteRecord = nil }
+        if SystemOutput.setMuted(device, true) {
+            outputMutedForSession = true
+            outputMuteRestorePending = false
+        } else {
+            outputMuteRecord = nil
+            outputMutedForSession = false
+        }
     }
     /// Unmutes the device Within muted (even if the default output changed), unless the user already did.
+    /// Keeps the recovery record if the device is temporarily absent or refuses to unmute.
     private func restoreOutputIfNeeded() {
+        outputMutedForSession = false
         guard !previewMode, let record = outputMuteRecord else { return }
-        let device = SystemOutput.device(forUID: record.deviceUID)
-        if OutputMutePolicy.shouldRestore(record: record, deviceStillMuted: device.flatMap(SystemOutput.isMuted)), let device {
-            SystemOutput.setMuted(device, false)
+        guard let device = SystemOutput.device(forUID: record.deviceUID),
+              let stillMuted = SystemOutput.isMuted(device) else {
+            outputMuteRestorePending = true
+            return
         }
-        outputMuteRecord = nil
+        if OutputMutePolicy.shouldRestore(record: record, deviceStillMuted: stillMuted) {
+            if SystemOutput.setMuted(device, false) {
+                outputMuteRecord = nil
+                outputMuteRestorePending = false
+            } else {
+                outputMuteRestorePending = true
+            }
+        } else {
+            // User already unmuted it.
+            outputMuteRecord = nil
+            outputMuteRestorePending = false
+        }
+    }
+    func retryRestoreOutput() {
+        restoreOutputIfNeeded()
+        announce(outputMuteRestorePending ? "Your sound device couldn’t be unmuted yet." : "Sound restored")
     }
     private func recoverOutputMuteAtLaunch() {
         guard let record = outputMuteRecord else { return }
-        let device = SystemOutput.device(forUID: record.deviceUID)
-        if OutputMutePolicy.shouldRecoverAtLaunch(record: record, deviceStillMuted: device.flatMap(SystemOutput.isMuted), now: Date()), let device {
-            SystemOutput.setMuted(device, false)
+        let now = Date()
+        let age = now.timeIntervalSince(record.mutedAt)
+        guard age >= 0 && age < OutputMutePolicy.recoveryWindow else {
+            outputMuteRecord = nil; outputMuteRestorePending = false; return
         }
-        outputMuteRecord = nil
+        guard let device = SystemOutput.device(forUID: record.deviceUID),
+              let stillMuted = SystemOutput.isMuted(device) else {
+            outputMuteRestorePending = true; return
+        }
+        if OutputMutePolicy.shouldRecoverAtLaunch(record: record, deviceStillMuted: stillMuted, now: now) {
+            if SystemOutput.setMuted(device, false) {
+                outputMuteRecord = nil; outputMuteRestorePending = false
+            } else {
+                outputMuteRestorePending = true
+            }
+        } else {
+            outputMuteRecord = nil; outputMuteRestorePending = false
+        }
     }
 
     // MARK: Meetings
@@ -2586,10 +2642,12 @@ final class AppModel: ObservableObject {
     /// Typing saves about a second after the last change instead of on every keystroke.
     private func scheduleNoteSave(_ id: UUID) {
         noteSaveTasks[id]?.cancel()
+        savingNoteIDs.insert(id)
         noteSaveTasks[id] = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1))
             guard !Task.isCancelled, let self else { return }
             noteSaveTasks[id] = nil
+            savingNoteIDs.remove(id)
             if let note = notes.first(where: { $0.id == id }) { persistEdited(note) }
         }
     }
@@ -2602,6 +2660,7 @@ final class AppModel: ObservableObject {
     func flushNoteEdits() {
         for (id, task) in noteSaveTasks {
             task.cancel()
+            savingNoteIDs.remove(id)
             if let note = notes.first(where: { $0.id == id }) { persistEdited(note) }
         }
         noteSaveTasks.removeAll()
@@ -2612,7 +2671,7 @@ final class AppModel: ObservableObject {
         if !previewMode {
             do { try notesStore?.delete(id) } catch { notesMessage = "This note couldn’t be deleted from disk."; announce(notesMessage); return }
         }
-        noteSaveTasks[id]?.cancel(); noteSaveTasks[id] = nil
+        noteSaveTasks[id]?.cancel(); noteSaveTasks[id] = nil; savingNoteIDs.remove(id)
         notes.removeAll { $0.id == id }; unsavedNoteIDs.remove(id)
         if selectedNoteID == id { selectedNoteID = notes.first?.id }
         if unsavedNoteIDs.isEmpty { updateInstaller?.resumeIfReady() }
@@ -2638,9 +2697,14 @@ final class AppModel: ObservableObject {
         guard let notesStore else { return }
         let loaded = notesStore.loadAll()
         notes = loaded.documents
-        if loaded.unreadable > 0 { notesMessage = "\(loaded.unreadable) saved note(s) couldn’t be read and were left untouched." }
+        if loaded.unlistable {
+            notesMessage = "Your saved notes folder couldn’t be opened on this Mac. Notes were left untouched."
+        } else if loaded.unreadable > 0 {
+            notesMessage = "\(loaded.unreadable) saved note(s) couldn’t be read and were left untouched."
+        }
     }
     @discardableResult private func persistNote(_ note: Note) -> Bool {
+        savingNoteIDs.remove(note.id)
         guard !previewMode, let notesStore else { return true }
         do {
             try notesStore.save(note); notesMessage = ""; unsavedNoteIDs.remove(note.id)
@@ -2678,7 +2742,7 @@ final class AppModel: ObservableObject {
         }
         guard let id = session.begin() else { return }
         meetingWatcher.captureStarted()
-        recordingNoteID = noteID; isPracticeSession = false; pendingNoteGap = nil
+        recordingNoteID = noteID; isPracticeSession = false; pendingNoteGap = nil; noteCheckpointed = false
         liveConfirmed = ""; liveVolatile = ""; notesMessage = ""
         target?.stopObserving(); target = nil; fromHoldShortcut = false; audioFlowing = false
         workerBusy = true; message = "Preparing local speech…"; elapsed = 0; level = 0
@@ -2698,9 +2762,10 @@ final class AppModel: ObservableObject {
                 startNotePulse(ring: ring, sampleRate: rate, id: id)
                 try await speech.begin()
                 try Task.checkCancellation(); guard session.isCurrent(id) else { throw CancellationError() }
-                text = try await speech.consume(ring, sampleRate: rate) { confirmed, volatile in
-                    Task { @MainActor [weak self] in self?.noteLiveUpdate(id: id, noteID: noteID, confirmed: confirmed, volatile: volatile) }
+                let onNoteUpdate: @Sendable (String, String) -> Void = { [weak self] confirmed, volatile in
+                    Task { @MainActor in self?.noteLiveUpdate(id: id, noteID: noteID, confirmed: confirmed, volatile: volatile) }
                 }
+                text = try await speech.consume(ring, sampleRate: rate, onUpdate: onNoteUpdate)
                 capture.stop(); pulse?.cancel(); pulse = nil
                 if ring.status == 2 { pendingNoteGap = pendingNoteGap ?? "Paused because speech processing fell behind" }
                 if ring.status == 3 { pendingNoteGap = pendingNoteGap ?? "Paused at the recording limit" }
@@ -2739,19 +2804,21 @@ final class AppModel: ObservableObject {
         lastNoteCheckpoint = .now
         checkpoint.body = NoteText.appending(confirmed, to: checkpoint.body)
         checkpoint.modified = Date()
-        persistNote(checkpoint)
+        if persistNote(checkpoint) { noteCheckpointed = true }
     }
     enum NoteCommit { case nothingAdded, saved, notSaved }
     @discardableResult private func commitNoteRecording(noteID: UUID, text: String) -> NoteCommit {
         guard let index = notes.firstIndex(where: { $0.id == noteID }) else { return .nothingAdded }
         let editPending = noteSaveTasks[noteID] != nil
-        noteSaveTasks[noteID]?.cancel(); noteSaveTasks[noteID] = nil
+        let hadCheckpoint = noteCheckpointed
+        noteCheckpointed = false
+        noteSaveTasks[noteID]?.cancel(); noteSaveTasks[noteID] = nil; savingNoteIDs.remove(noteID)
         guard !TranscriptFormatting.clean(text).isEmpty else {
-            // No speech, but a typed edit may still be waiting for its debounced save: write it now.
+            // No speech survived, but a typed edit or an earlier live checkpoint may be on disk: reconcile now so disk matches UI.
             pendingNoteGap = nil
-            // Keep a capture error visible: a successful write of the typed edit must not clear it.
+            // Keep a capture error visible: a successful write of the reconciled body must not clear it.
             let captureMessage = notesMessage
-            if editPending {
+            if editPending || hadCheckpoint {
                 guard persistNote(notes[index]) else { return .notSaved }
                 notesMessage = captureMessage
             }
@@ -2833,29 +2900,89 @@ final class AppModel: ObservableObject {
         historyRetention = retention
         if retention == .off { clearLastDictationChange(); clearRecentDictation(); historyRemovalEpoch &+= 1 }
         if !previewMode { UserDefaults.standard.set(retention.rawValue, forKey: "historyRetention") }
+        if retention == .off {
+            history = []
+            if !previewMode, let historyStore {
+                do {
+                    try historyStore.save([])
+                    historyMessage = ""; historyUnsaved = false; historyDeletionPending = false; historyUnreadable = false
+                    updateInstaller?.resumeIfReady()
+                } catch {
+                    historyUnsaved = true; historyDeletionPending = true
+                    historyMessage = "History is off, but previously saved dictations couldn’t be removed from this Mac yet. Try again."
+                    announce(historyMessage)
+                }
+            }
+            return
+        }
         pruneHistory()
     }
     func pruneHistory() {
-        guard let retention = historyRetention else { return }
+        guard !historyUnreadable, let retention = historyRetention else { return }
+        if retention == .off {
+            if historyDeletionPending { retryDeletingHistory() }
+            return
+        }
         let pruned = HistoryPolicy.prune(history, now: Date(), retention: retention)
         // A write that failed earlier is retried here too, hourly.
         guard pruned != history || historyUnsaved else { return }
         history = pruned; persistHistory()
     }
+    func retryDeletingHistory() {
+        guard !previewMode, let historyStore else { historyDeletionPending = false; historyUnsaved = false; return }
+        do {
+            try historyStore.save([])
+            historyMessage = ""; historyUnsaved = false; historyDeletionPending = false; historyUnreadable = false
+            updateInstaller?.resumeIfReady()
+            announce("Saved history removed")
+        } catch {
+            historyUnsaved = true; historyDeletionPending = true
+            historyMessage = "History is off, but previously saved dictations couldn’t be removed from this Mac yet. Try again."
+            announce(historyMessage)
+        }
+    }
+    func retryLoadingHistory() {
+        guard historyUnreadable else { return }
+        loadHistory()
+        announce(historyUnreadable ? historyMessage : "History loaded")
+    }
+    /// Sets the unreadable history file aside under a unique owner-only name in the same folder and starts empty.
+    func startFreshHistory() {
+        guard historyUnreadable else { return }
+        if !previewMode, let historyStore {
+            do { try historyStore.setAside() }
+            catch {
+                historyMessage = "Your history file couldn’t be moved aside. It was left untouched."
+                announce(historyMessage); return
+            }
+        }
+        historyUnreadable = false; historyUnsaved = false; history = []; historyMessage = ""
+        updateInstaller?.resumeIfReady()
+        announce("Started a fresh history")
+    }
+    func showHistoryInFinder() {
+        guard !previewMode, let urls = historyStore?.shownInFinder(), !urls.isEmpty else { return }
+        NSWorkspace.shared.activateFileViewerSelecting(urls)
+    }
     /// Delete and Clear write the file first, so a failed write leaves the entry both on screen and on disk.
     func deleteHistoryEntry(_ id: UUID) {
+        guard !historyUnreadable else { return }
         guard writeHistory(history.filter { $0.id != id }) else { return }
         clearLastDictationChange(); clearRecentDictation(); historyRemovalEpoch &+= 1; announce("Dictation deleted from history")
     }
     func clearHistory() {
+        if historyDeletionPending { retryDeletingHistory(); return }
+        guard !historyUnreadable else { return }
         guard writeHistory([]) else { return }
         clearLastDictationChange(); clearRecentDictation(); historyRemovalEpoch &+= 1; announce("History cleared")
     }
     /// Writes `entries` and only then shows them; false, with nothing changed, when the write fails.
     private func writeHistory(_ entries: [HistoryEntry]) -> Bool {
         if !previewMode, let historyStore {
-            do { try historyStore.save(entries); historyMessage = ""; historyUnsaved = false }
-            catch { historyMessage = "History couldn’t be changed on this Mac. Nothing was removed."; announce(historyMessage); return false }
+            do {
+                try historyStore.save(entries); historyMessage = ""; historyUnsaved = false; historyDeletionPending = false
+                updateInstaller?.resumeIfReady()
+            } catch { historyMessage = "History couldn’t be changed on this Mac. Nothing was removed."; announce(historyMessage); return false }
         }
         history = entries; return true
     }
@@ -2872,20 +2999,38 @@ final class AppModel: ObservableObject {
         guard let historyStore, let retention = historyRetention else { return }
         do {
             let stored = try historyStore.load()
+            historyUnreadable = false
             history = HistoryPolicy.prune(stored, now: Date(), retention: retention)
-            if history != stored { persistHistory() }
-        } catch { historyMessage = "Saved history couldn’t be read. New dictations will start a fresh history." }
+            if retention == .off, !stored.isEmpty {
+                do { try historyStore.save([]); historyDeletionPending = false; historyUnsaved = false; historyMessage = "" }
+                catch {
+                    historyDeletionPending = true; historyUnsaved = true
+                    historyMessage = "History is off, but previously saved dictations couldn’t be removed from this Mac yet. Try again."
+                }
+            } else if history != stored {
+                persistHistory()
+            } else {
+                historyMessage = ""
+            }
+        } catch {
+            historyUnreadable = true
+            historyMessage = "Saved history couldn’t be read and was left untouched. Try again, show it in Finder, or start a fresh history."
+        }
     }
     private func persistHistory() {
+        guard !historyUnreadable else { historyUnsaved = true; return }
         guard !previewMode, let historyStore else { return }
-        do { try historyStore.save(history); historyMessage = ""; historyUnsaved = false }
-        catch { historyUnsaved = true; historyMessage = "History couldn’t be saved on this Mac. Your dictation wasn’t affected." }
+        do {
+            try historyStore.save(history); historyMessage = ""; historyUnsaved = false; historyDeletionPending = false
+            updateInstaller?.resumeIfReady()
+        } catch { historyUnsaved = true; historyMessage = "History couldn’t be saved on this Mac. Your dictation wasn’t affected." }
     }
     /// Confirmed insertions, words kept for review and explicit Copy reach history, with the app's name and what
     /// happened. Practice and canceled words never do; Discard removes what review kept. The original transcription
     /// isn't saved.
     func recordHistory(_ text: String, practice: Bool, app: String? = nil, outcome: HistoryOutcome? = nil, dictation: UUID? = nil) {
         guard !practice, let retention = historyRetention, retention.keepsHistory else { return }
+        guard !historyUnreadable else { historyUnsaved = true; return }
         // A 7-day choice an untouched earlier setup made, not yet confirmed, keeps working as it did: no app names, and
         // nothing saved before an explicit action.
         if historyNeedsReconfirmation && outcome == .review { return }
@@ -2896,6 +3041,7 @@ final class AppModel: ObservableObject {
     /// Copy or Return on words review kept: updates their entry in place, or adds one if there's none.
     private func resolveHistory(_ dictation: UUID, to outcome: HistoryOutcome, text: String, app: String?, practice: Bool) {
         guard !practice, let retention = historyRetention, retention.keepsHistory else { return }
+        guard !historyUnreadable else { historyUnsaved = true; return }
         history = HistoryPolicy.resolving(dictation, to: outcome, text: text, app: historyNeedsReconfirmation ? nil : app, at: Date(),
                                           in: history, retention: retention)
         persistHistory()
