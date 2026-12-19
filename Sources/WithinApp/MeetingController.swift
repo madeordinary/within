@@ -11,8 +11,6 @@ import WithinCore
     /// The current dictionary, applied to saved turns, You and Others alike, whenever a meeting is shown, searched or
     /// exported. Turns are stored exactly as transcribed, and provisional text is always shown raw.
     var dictionaryMatcher: DictionaryMatcher { get }
-    /// Decode-time hotword biasing terms from the active Personal Dictionary (empty in raw fixtures or when off).
-    var vocabularyBiasTerms: [String] { get }
     var modelManifest: ModelManifest { get }
     func modelDirectory() async -> URL
     /// Nil when a meeting may start; otherwise a sentence naming what holds capture.
@@ -25,10 +23,6 @@ import WithinCore
     func requestUnload()
     func announce(_ text: String)
     func playCue(start: Bool)
-}
-
-extension MeetingHost {
-    var vocabularyBiasTerms: [String] { [] }
 }
 
 /// A meeting's sources: You always, Others when an app's sound is included.
@@ -592,11 +586,10 @@ final class MeetingCheckpointWriter: @unchecked Sendable {
         do {
             try await speech.prepare(directory: await host.modelDirectory(), manifest: host.modelManifest)
             try current(run)
-            let vocabularyTerms = host.vocabularyBiasTerms
-            try await speech.beginStream(MeetingSource.you.rawValue, vocabularyTerms: vocabularyTerms)
+            try await speech.beginStream(MeetingSource.you.rawValue)
             try current(run)
             if sources.contains(where: { $0.source == .others }) {
-                try await speech.beginStream(MeetingSource.others.rawValue, dedicatedModels: true, vocabularyTerms: vocabularyTerms)
+                try await speech.beginStream(MeetingSource.others.rawValue, dedicatedModels: true)
                 try current(run)
             }
             for source in sources {
@@ -622,7 +615,10 @@ final class MeetingCheckpointWriter: @unchecked Sendable {
         } catch {
             stopSources()
             if case CaptureFailure.permission? = error as? CaptureFailure { failure = .microphonePermission }
-            if error is CancellationError { failure = nil }
+            if error is CancellationError,
+               Task.isCancelled || run.drainGeneration != nil || self.run !== run || lifecycle.generation != run.beginGeneration {
+                failure = nil
+            }
         }
         run.pulse?.cancel()
         // Every named session is gone before the session is released, so the next prepare never finds one live.

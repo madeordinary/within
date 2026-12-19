@@ -133,7 +133,6 @@ extension AppModel {
         target?.stopObserving(); target = nil; fromHoldShortcut = false; audioFlowing = false
         workerBusy = true; message = "Preparing local speech…"; elapsed = 0; level = 0
         notify()
-        let vocabularyTerms = activeVocabularyBiasTerms
         worker = Task { [weak self] in
             guard let self else { return }
             var text = ""
@@ -147,7 +146,7 @@ extension AppModel {
                 guard session.recording(id) else { capture.stop(); throw CancellationError() }
                 message = "Starting microphone…"; notify()
                 startNotePulse(ring: ring, sampleRate: rate, id: id)
-                try await speech.begin(vocabularyTerms: vocabularyTerms)
+                try await speech.begin()
                 try Task.checkCancellation(); guard session.isCurrent(id) else { throw CancellationError() }
                 let onNoteUpdate: @Sendable (String, String) -> Void = { [weak self] confirmed, volatile in
                     Task { @MainActor in self?.noteLiveUpdate(id: id, noteID: noteID, confirmed: confirmed, volatile: volatile) }

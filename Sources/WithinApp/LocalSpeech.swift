@@ -28,6 +28,8 @@ actor LocalSpeech {
     private var backgroundHashTask: Task<Void, Never>?
     private var activePrepareVerifyTask: (directory: URL, manifest: ModelManifest, task: Task<VerifiedModelProof, Error>)?
     private var prepareGeneration = 0
+    /// Bumped by `cancel()` and `unload()`, so an in-progress single-stream `begin()` cannot install after cancellation.
+    private var singleStreamGeneration = 0
     private var startingSession = false
     private var integrityFailureHandler: (@Sendable () async -> Void)?
 
@@ -220,24 +222,33 @@ actor LocalSpeech {
     /// Dictation and Notes use the proven 11 s window. Smaller windows showed text sooner in a
     /// fixture comparison but left boundary fragments in the final text (Sep 27), so they are benchmark-only.
     func begin(config: SlidingWindowAsrConfig = .default, vocabularyTerms: [String] = []) async throws {
+        try Task.checkCancellation()
         guard let models else { throw SpeechFailure.notReady }
         guard stream == nil, namedStreams.isEmpty, !startingSession else { throw SpeechFailure.busy }
         startingSession = true
         defer { startingSession = false }
         let generation = prepareGeneration
+        let singleGen = singleStreamGeneration
         let next = SlidingWindowAsrManager(config: config)
         do {
             try await next.loadModels(models)
-            guard generation == prepareGeneration, self.models != nil else { throw CancellationError() }
-            await next.withinSetCustomVocabulary(vocabularyTerms.map { CustomVocabularyTerm(text: $0) })
-            guard generation == prepareGeneration, self.models != nil else { throw CancellationError() }
+            try stillStartingSingle(prepare: generation, single: singleGen)
             try await next.withinBegin()
-            guard generation == prepareGeneration, self.models != nil else { throw CancellationError() }
+            try stillStartingSingle(prepare: generation, single: singleGen)
+            if !vocabularyTerms.isEmpty {
+                await next.withinSetCustomVocabulary(vocabularyTerms.map { CustomVocabularyTerm(text: $0) })
+                try stillStartingSingle(prepare: generation, single: singleGen)
+            }
         } catch {
             await next.cleanup()
             throw error
         }
         stream = next
+    }
+
+    private func stillStartingSingle(prepare generation: Int, single singleGen: Int) throws {
+        try Task.checkCancellation()
+        guard generation == prepareGeneration, singleGen == singleStreamGeneration, models != nil else { throw CancellationError() }
     }
 
     /// `onUpdate` receives confirmed and still-changing text at most every `updateInterval`.
@@ -290,6 +301,7 @@ actor LocalSpeech {
     }
 
     func cancel() async {
+        singleStreamGeneration &+= 1
         await stream?.cleanup()
         stream = nil
     }
@@ -300,7 +312,7 @@ actor LocalSpeech {
     /// `dedicatedModels` uses a second copy from the same verified directory: two sessions sharing
     /// one model instance lost words in the Sep 27 two-stream fixture. The copy is loaded once and kept
     /// between stretches. A session that `cancelStreams()` or `unload()` overtook is never installed.
-    func beginStream(_ key: String, dedicatedModels dedicated: Bool = false, vocabularyTerms: [String] = []) async throws {
+    func beginStream(_ key: String, dedicatedModels dedicated: Bool = false) async throws {
         guard let models, let directory = loadedDirectory else { throw SpeechFailure.notReady }
         guard stream == nil, namedStreams[key] == nil, !startingSession else { throw SpeechFailure.busy }
         startingSession = true
@@ -315,8 +327,6 @@ actor LocalSpeech {
         let next = SlidingWindowAsrManager(config: .default)
         do {
             try await next.loadModels(sessionModels)
-            try stillStarting(generation)
-            await next.withinSetCustomVocabulary(vocabularyTerms.map { CustomVocabularyTerm(text: $0) })
             try stillStarting(generation)
             try await next.withinBegin()
             try stillStarting(generation)
@@ -450,8 +460,8 @@ struct NamedStreamResult: Sendable {
     }
 }
 
-public struct NamedStreamUpdate: Sendable {
-    public let confirmed: String
-    public let volatile: String
-    public let appendedSeconds: Double
+struct NamedStreamUpdate: Sendable {
+    let confirmed: String
+    let volatile: String
+    let appendedSeconds: Double
 }

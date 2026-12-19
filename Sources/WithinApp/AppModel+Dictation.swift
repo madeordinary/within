@@ -1150,7 +1150,7 @@ extension AppModel {
         }
     }
 
-    static let clipboardNotRestored = "Within couldn’t put your previous clipboard back."
+    static let clipboardNotRestored = CompatibilityPaste.clipboardNotRestored
     /// The app's name as macOS shows it, or nil when it has none.
     static func shownName(of app: NSRunningApplication) -> String? {
         let name = app.localizedName?.trimmingCharacters(in: .whitespacesAndNewlines)

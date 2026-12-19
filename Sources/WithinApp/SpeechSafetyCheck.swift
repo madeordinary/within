@@ -34,8 +34,8 @@ func speechSafetyCheck() async {
         do { _ = try await canceledJob.value } catch is CancellationError { cancellationRefusedOutput = true }
         catch { cancellationRefusedOutput = false }
 
-        func consume(_ samples: [Float]) async throws -> String {
-            try await speech.begin()
+        func consume(_ samples: [Float], vocabularyTerms: [String] = []) async throws -> String {
+            try await speech.begin(vocabularyTerms: vocabularyTerms)
             let ring = AudioRing(capacity: 320000, sampleLimit: 4800000)
             let job = Task { try await speech.consume(ring, sampleRate: 16000) }
             for offset in stride(from: 0, to: samples.count, by: 1600) {
@@ -52,22 +52,33 @@ func speechSafetyCheck() async {
                         ("02-release-readiness-19.8s.wav", "cutting a release"),
                         ("03-diff-explanation-16.9s.wav", "in that difference")]
         var fixtureReports: [[String: Any]] = []
+        var firstFixtureSamples: [Float] = []
+        var firstFixtureUnbiased = ""
         for (name, tail) in fixtures {
             let file = URL(fileURLWithPath: CommandLine.arguments[3]).appendingPathComponent(name)
             let samples = try AudioConverter().resampleAudioFile(file)
             let text = try await consume(samples)
+            if firstFixtureSamples.isEmpty { firstFixtureSamples = samples; firstFixtureUnbiased = text }
             let normalized = text.lowercased().filter { $0.isLetter || $0.isNumber || $0.isWhitespace }
             fixtureReports.append(["fixture": name, "audioSeconds": Double(samples.count) / 16000,
                 "expectedTailPresent": normalized.contains(tail), "publicFixtureTranscript": text,
                 "seamArtifactAbsent": name != "03-diff-explanation-16.9s.wav" || !text.lowercased().contains("and an,")])
         }
+        // Exercise TDT v3 decode-time custom vocabulary biasing followed by a clean unbiased session, offline.
+        let biasedText = try await consume(firstFixtureSamples, vocabularyTerms: ["Codex", "Within", "Parakeet"])
+        let postBiasUnbiasedText = try await consume(firstFixtureSamples, vocabularyTerms: [])
+        let vocabularyBiasSessionPassed = biasedText.lowercased().contains("codex")
+            && biasedText.lowercased().filter({ $0.isLetter || $0.isNumber || $0.isWhitespace }).contains("help them out")
+            && postBiasUnbiasedText == firstFixtureUnbiased
         let allPassed = cancellationRefusedOutput && silence.isEmpty && OfflineProbe.requestCount == 0
+            && vocabularyBiasSessionPassed
             && fixtureReports.allSatisfy { $0["expectedTailPresent"] as? Bool == true && $0["seamArtifactAbsent"] as? Bool == true }
         let report: [String: Any] = ["fixtureOnly": true, "cancelReturnedNoText": cancellationRefusedOutput,
             "subsequentSessionSucceeded": true, "silenceProducedNoText": silence.isEmpty,
+            "vocabularyBiasSessionPassed": vocabularyBiasSessionPassed,
             "coldPrepareSeconds": coldPrepareSeconds, "warmPrepareSeconds": warmPrepareSeconds,
             "interceptedNetworkRequests": OfflineProbe.requestCount, "publicFixtures": fixtureReports, "allPassed": allPassed,
-            "limitations": "Three public upstream regression clips and synthetic cancellation/silence inputs, not a general accuracy benchmark or live microphone test."]
+            "limitations": "Three public upstream regression clips and synthetic cancellation/silence/vocabulary-bias inputs, not a general accuracy benchmark or live microphone test."]
         try writeReport(report, to: URL(fileURLWithPath: CommandLine.arguments[4]))
         await speech.unload()
         guard allPassed else { throw SpeechFailure.format }

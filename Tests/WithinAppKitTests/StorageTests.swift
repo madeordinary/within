@@ -53,12 +53,21 @@ final class StorageTests: XCTestCase {
         let dict = PersonalDictionary(entries: [DictionaryEntry(heardAs: ["gira"], writeAs: "Jira", created: Date())])
         try store.save(dict)
         XCTAssertEqual(store.load(), .loaded(dict))
+        let dirMode = (try FileManager.default.attributesOfItem(atPath: dir.path)[.posixPermissions] as? NSNumber)?.intValue
+        let fileMode = (try FileManager.default.attributesOfItem(atPath: store.file.path)[.posixPermissions] as? NSNumber)?.intValue
+        XCTAssertEqual(dirMode, 0o700)
+        XCTAssertEqual(fileMode, 0o600)
+
+        // Oversized files past `PersonalDictionary.maximumFileSize` are refused as unreadable.
+        try Data(repeating: 0x20, count: PersonalDictionary.maximumFileSize + 1).write(to: store.file)
+        XCTAssertEqual(store.load(), .unreadable)
 
         // Corrupt JSON is reported as unreadable and preserved on setAside.
         try Data("{corrupt".utf8).write(to: store.file)
         XCTAssertEqual(store.load(), .unreadable)
         let aside = try store.setAside()
         XCTAssertEqual(store.setAsideFiles(), [aside])
+        XCTAssertEqual((try FileManager.default.attributesOfItem(atPath: aside.path)[.posixPermissions] as? NSNumber)?.intValue, 0o600)
         XCTAssertEqual(store.load(), .missing)
 
         try store.removeAll()

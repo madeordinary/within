@@ -26,7 +26,7 @@ index 7ddaf06..a62f52d 100644
 -                "https://github.com/FluidInference/text-processing-rs/releases/download/v0.3.4/NemoTextProcessing.xcframework.zip",
 -            checksum: "fdfebc5ce0938624435aa217d5425394f0b946cc0dd47bd01b66917e671be851"
 -        ),
-+        // Within uses local ASR only; do not resolve the unused TTS binary.
++        // Within uses local ASR only; do not resolve the unused NeMo text-normalization binary.
          .target(
              name: "FastClusterWrapper",
              path: "Sources/FastClusterWrapper",
@@ -59,7 +59,7 @@ index 0721139..4398a79 100644
 -                "https://github.com/FluidInference/text-processing-rs/releases/download/v0.3.4/NemoTextProcessing.xcframework.zip",
 -            checksum: "fdfebc5ce0938624435aa217d5425394f0b946cc0dd47bd01b66917e671be851"
 -        ),
-+        // Within uses local ASR only; do not resolve the unused TTS binary.
++        // Within uses local ASR only; do not resolve the unused NeMo text-normalization binary.
          .target(
              name: "FastClusterWrapper",
              path: "Sources/FastClusterWrapper",

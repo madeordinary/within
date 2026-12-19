@@ -22,9 +22,9 @@ final class AppModel: ObservableObject {
     @Published var modelInstalled = false
     @Published var modelVerified = false
     @Published var modelBusy = false
-    @Published var modelDownloading = false
-    @Published var hasPartialModelDownload = false
-    @Published var downloadProgress: Double = 0
+    @Published private(set) var modelDownloading = false
+    @Published private(set) var hasPartialModelDownload = false
+    @Published private(set) var downloadProgress: Double = 0
     @Published var modelMessage = "Checking local model…"
     @Published var message = ""
     @Published var audioFlowing = false
@@ -41,8 +41,8 @@ final class AppModel: ObservableObject {
     @Published var accessibilityAllowed = false
     @Published var shortcutAvailable = false
     @Published var devices: [MicrophoneDevice] = []
-    @Published var loginEnabled = false
-    @Published var loginMessage = ""
+    @Published private(set) var loginEnabled = false
+    @Published private(set) var loginMessage = ""
     @Published var settingsSection = "General"
     @Published var setupComplete: Bool
     @Published var soundsEnabled: Bool { didSet { guard !previewMode else { return }; UserDefaults.standard.set(soundsEnabled, forKey: "soundsEnabled") } }
@@ -75,8 +75,8 @@ final class AppModel: ObservableObject {
     @Published var insertLastShortcutActive = false
     var layoutObserver: NSObjectProtocol?
     @Published var dictationShortcut: DictationShortcut
-    @Published var editingShortcut = false
-    @Published var shortcutMessage = ""
+    @Published private(set) var editingShortcut = false
+    @Published private(set) var shortcutMessage = ""
     @Published var microphoneUID: String { didSet {
         guard !previewMode else { return }
         if microphoneUID != oldValue { capture.preventReuse() }
@@ -109,7 +109,7 @@ final class AppModel: ObservableObject {
         pillPlacement = placement
     }
     /// Explicit, user-triggered microphone level check (zero transcription, zero disk writes, auto-stops in 15 s).
-    @Published var isTestingMicrophone = false
+    @Published private(set) var isTestingMicrophone = false
     var micTestOwnsCapture = false
     var isQuitting = false
     var deliveryInFlight = false
@@ -118,7 +118,7 @@ final class AppModel: ObservableObject {
         get { meter.micTestLevel }
         set { meter.micTestLevel = newValue }
     }
-    @Published var micTestMessage = ""
+    @Published private(set) var micTestMessage = ""
     var micTestTask: Task<Void, Never>?
     var promptedAccessibilityOnce = false
     /// Selected 0-based input channel for multichannel audio interfaces (default 0 = Channel 1).
@@ -130,7 +130,7 @@ final class AppModel: ObservableObject {
     /// True during recording when audio is flowing but has remained near silence for >3 seconds.
     @Published var inputVeryQuiet = false
     /// Resolved current system-default input device (real name, channels, Bluetooth status).
-    @Published var defaultInputDevice: MicrophoneDevice?
+    @Published private(set) var defaultInputDevice: MicrophoneDevice?
     @Published var recoveryReason: RecoveryReason?
     @Published var recoveryDetail = ""
     @Published var returning = false
@@ -151,7 +151,7 @@ final class AppModel: ObservableObject {
     @Published var unsavedNoteIDs: Set<UUID> = []
     static let noteSaveFailure = "This note couldn’t be saved on this Mac."
     var recordingNoteUnsaved: Bool { recordingNoteID.map(unsavedNoteIDs.contains) ?? false }
-    /// Personal dictionary, behind the hidden developer default `showPersonalDictionary`. Off: no file is read and nothing changes words.
+    /// Personal dictionary (`showPersonalDictionary` defaults to true from build 33; when off, no file is read and nothing changes words).
     @Published var showsPersonalDictionary: Bool
     @Published var dictionary = PersonalDictionary()
     @Published var dictionaryState = DictionaryState.missing
@@ -159,6 +159,8 @@ final class AppModel: ObservableObject {
     @Published var dictionaryHasSetAside = false
     @Published var dictionaryMessage = ""
     var dictionaryMatcher = DictionaryMatcher.empty
+    /// Cached decode-time hotword biasing terms kept strictly in sync with `dictionaryMatcher` in `refreshDictionary()`.
+    var activeVocabularyBiasTerms: [String] = []
     /// In memory only: the original transcription after your spellings left Within.
     @Published var lastDictationChange: LastDictationChange?
     @Published var lastChangeCopyFailed = false
@@ -241,7 +243,7 @@ final class AppModel: ObservableObject {
     /// Update checks: `nil` means not chosen, which behaves as off. Nothing installs itself.
     @Published var automaticUpdateChecks: Bool?
     @Published var updateResult: UpdateCheckResult?
-    @Published var checkingForUpdates = false
+    @Published private(set) var checkingForUpdates = false
     var updateInstaller: UpdateInstaller?
     var readyToInstallUpdate: Bool {
         phase == .ready && heldWords.isEmpty && !workerBusy && !modelBusy && !editingShortcut && !insertingLast && !meetings.isOpen && !meetingNeedsSaveToQuit
@@ -299,7 +301,7 @@ final class AppModel: ObservableObject {
     /// while newer words wait for review (those are what Insert Last Dictation uses then).
     @Published var recentDictation: RecentDictation?
     /// Counts locks, sleeps and user switches, so Home can close a question it opened about words now hidden.
-    @Published var boundaryCount = 0
+    @Published private(set) var boundaryCount = 0
     var recentDictationExpiry: Task<Void, Never>?
     @Published var insertingLast = false
     /// A lock or sleep during an insert stops a checked write from finishing.
@@ -362,7 +364,7 @@ final class AppModel: ObservableObject {
     /// Notes with a pending debounced edit write not yet flushed to disk.
     @Published var savingNoteIDs: Set<UUID> = []
     /// An output device Within muted couldn't be unmuted yet (e.g. temporarily disconnected); Settings offers a retry.
-    @Published var outputMuteRestorePending = false
+    @Published private(set) var outputMuteRestorePending = false
     var outputMutedForSession = false
     var noteCheckpointed = false
     /// A failed Copy of earlier words, shown on the review page.

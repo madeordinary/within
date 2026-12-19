@@ -34,18 +34,15 @@ iconutil -c icns "$within_root/.development/Within.iconset" -o "$bundle/Contents
 destination="$bundle/Contents/Resources/Within_WithinApp.bundle"
 if [ -d "$destination" ]; then rm -rf "$destination"; fi
 cp -R "$binary_dir/Within_WithinApp.bundle" "$destination"
-destination="$bundle/Contents/Resources/FluidAudio_FluidAudio.bundle"
-if [ -d "$destination" ]; then rm -rf "$destination"; fi
-if [ -d "$binary_dir/FluidAudio_FluidAudio.bundle" ]; then
-    cp -R "$binary_dir/FluidAudio_FluidAudio.bundle" "$destination"
-fi
+# FluidAudio v0.18.7 with `traits: []` opts out of TTS resources and emits no resource bundle; clear any stale copy.
+rm -rf "$bundle/Contents/Resources/FluidAudio_FluidAudio.bundle"
 for notice in LICENSE THIRD_PARTY_NOTICES.md; do
     if [ -f "$notice" ]; then cp "$notice" "$bundle/Contents/Resources/"; fi
 done
 rm -rf "$bundle/Contents/Resources/ThirdPartyLicenses"
 mkdir -p "$bundle/Contents/Resources/ThirdPartyLicenses"
+rsync -a --exclude='.*' Vendor/FluidAudio/ThirdPartyLicenses/ "$bundle/Contents/Resources/ThirdPartyLicenses/"
 cp Vendor/FluidAudio/LICENSE "$bundle/Contents/Resources/ThirdPartyLicenses/FluidAudio-APACHE-2.0.txt"
-cp -R Vendor/FluidAudio/ThirdPartyLicenses/. "$bundle/Contents/Resources/ThirdPartyLicenses/"
 sparkle="$within_root/.build/artifacts/within/Sparkle"
 framework="$bundle/Contents/Frameworks/Sparkle.framework"
 mkdir -p "$framework"

@@ -11,11 +11,6 @@ extension AppModel {
 
     /// A file that couldn't be read, or came from a newer version, can only be set aside or deleted.
     var canEditDictionary: Bool { dictionaryState == .missing || dictionaryState == .loaded }
-    /// Decode-time hotword biasing terms derived from the active Personal Dictionary.
-    /// Empty whenever the dictionary is hidden, off, unreadable, or from a newer version.
-    var activeVocabularyBiasTerms: [String] {
-        showsPersonalDictionary && canEditDictionary ? dictionary.vocabularyBiasTerms() : []
-    }
     /// Checks exactly what was typed, then saves it normalized. Issue positions match the fields given;
     /// blank fields are ignored. Returns the issues to show; none means the word was saved.
     func addDictionaryEntry(heardAs: [String], writeAs: String) -> [DictionaryIssue] {
@@ -125,10 +120,12 @@ extension AppModel {
         refreshDictionary()
     }
     func dictionaryChanged() { refreshDictionary(); persistDictionary() }
-    /// Issues and the matcher always follow the entries. Off, or while the file can't be used, nothing changes words.
+    /// Issues, matcher, and decode-time bias terms always follow the entries together. Off, or while the file can't be used, nothing changes words.
     func refreshDictionary() {
         dictionaryIssues = DictionaryPolicy.loadIssues(dictionary)
-        dictionaryMatcher = showsPersonalDictionary && canEditDictionary ? DictionaryMatcher(dictionary) : .empty
+        let active = showsPersonalDictionary && canEditDictionary
+        dictionaryMatcher = active ? DictionaryMatcher(dictionary) : .empty
+        activeVocabularyBiasTerms = active ? dictionary.vocabularyBiasTerms() : []
         dictionaryRevision += 1
     }
     /// The only save path. It never writes over a file that couldn't be read or came from a newer version.

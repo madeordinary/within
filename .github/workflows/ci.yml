@@ -14,15 +14,22 @@ jobs:
           persist-credentials: false
       - name: Select Swift 6.2 toolchain (Xcode 26+)
         run: |
+          selected=""
           for app in /Applications/Xcode_26*.app /Applications/Xcode_27*.app /Applications/Xcode.app; do
             if [ -d "$app/Contents/Developer" ]; then
               if "$app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift" --version | grep -qE 'Swift version (6\.[2-9]|[7-9]\.)'; then
-                sudo xcode-select -s "$app/Contents/Developer"
+                selected="$app/Contents/Developer"
                 break
               fi
             fi
           done
-          swift --version
+          if [ -z "$selected" ]; then
+            echo "No Xcode with Swift 6.2+ found on runner." >&2
+            exit 1
+          fi
+          sudo xcode-select -s "$selected"
+          echo "DEVELOPER_DIR=$selected" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$selected" swift --version
       - name: Check publication policy and tooling tests
         run: |
           python3 scripts/publication_policy.py --all-history
@@ -51,3 +58,10 @@ jobs:
               exit 1
             fi
           done
+      - name: Verify ad-hoc app bundle packaging
+        run: |
+          ./scripts/build.sh
+          test -d build/Within.app/Contents/Resources/Within_WithinApp.bundle
+          test ! -e build/Within.app/Contents/Resources/FluidAudio_FluidAudio.bundle
+          test -f build/Within.app/Contents/Resources/ThirdPartyLicenses/FluidAudio-APACHE-2.0.txt
+          test -f build/Within.app/Contents/Resources/ThirdPartyLicenses/Sparkle.txt

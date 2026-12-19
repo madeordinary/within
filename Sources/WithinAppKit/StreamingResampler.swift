@@ -9,7 +9,6 @@ public enum StreamingResamplerError: Error, Equatable {
 /// Persistent stateful mono Float32 → 16 kHz resampler created once per session, avoiding the
 /// per-chunk `AVAudioConverter` allocation, filter transients, and `.endOfStream` flush overhead.
 public final class StreamingResampler {
-    private let inputRate: Double
     private let inputFormat: AVAudioFormat
     private let outputFormat: AVAudioFormat
     private let converter: AVAudioConverter?
@@ -20,7 +19,6 @@ public final class StreamingResampler {
               let input = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: inputSampleRate, channels: 1, interleaved: false),
               let output = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: targetSampleRate, channels: 1, interleaved: false)
         else { throw StreamingResamplerError.invalidFormat }
-        self.inputRate = inputSampleRate
         self.inputFormat = input
         self.outputFormat = output
         self.ratio = targetSampleRate / inputSampleRate

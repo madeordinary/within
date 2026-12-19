@@ -44,45 +44,28 @@ public struct PersonalDictionary: Codable, Equatable, Sendable {
         return .loaded(DictionaryPolicy.uniquingIDs(dictionary))
     }
 
-    /// Unique target spellings (`writeAs`) suitable for decode-time hotword biasing in Parakeet TDT v3.
-    /// Respects `enabled`, priority order, load-issue filtering, and minimum letter length (matching
-    /// FluidAudio's TDT vocabulary bias hygiene: 3+ letters, or 2+ scalars for CJK scripts).
+    /// Unique target spellings (`writeAs`) suitable for decode-time hotword biasing in Parakeet TDT v3
+    /// (Dictation and Practice). Respects `enabled`, load-issue filtering, minimum letter length (3+ letters),
+    /// and case-folded deduplication, prioritizing the most recently added or updated entries when capped.
     public func vocabularyBiasTerms(maxTerms: Int = 64) -> [String] {
         guard enabled, maxTerms > 0 else { return [] }
+        let usable = DictionaryPolicy.audit(self).usable.sorted {
+            if $0.modified != $1.modified { return $0.modified > $1.modified }
+            if $0.created != $1.created { return $0.created > $1.created }
+            return $0.id > $1.id
+        }
         var seen: Set<String> = []
         var terms: [String] = []
-        for usable in DictionaryPolicy.audit(self).usable {
-            let candidate = usable.writeAs.precomposedStringWithCanonicalMapping
-            guard Self.isUsableVocabularyBiasTerm(candidate) else { continue }
-            let key = candidate.lowercased()
+        for entry in usable {
+            let candidate = entry.writeAs.precomposedStringWithCanonicalMapping
+            guard candidate.filter(\.isLetter).count >= 3 else { continue }
+            let key = candidate.folding(options: [.caseInsensitive], locale: nil)
             if seen.insert(key).inserted {
                 terms.append(candidate)
                 if terms.count >= maxTerms { break }
             }
         }
         return terms
-    }
-
-    private static func isUsableVocabularyBiasTerm(_ term: String) -> Bool {
-        let containsCJK = term.unicodeScalars.contains(where: isCJKScalar)
-        if containsCJK {
-            let nonWhitespace = term.filter { !$0.isWhitespace }
-            let cjkOrLetter = term.unicodeScalars.filter { isCJKScalar($0) || $0.properties.isAlphabetic }
-            return nonWhitespace.count >= 2 && cjkOrLetter.count >= 2
-        }
-        let letterCount = term.filter(\.isLetter).count
-        return letterCount >= 3
-    }
-
-    private static func isCJKScalar(_ scalar: Unicode.Scalar) -> Bool {
-        switch scalar.value {
-        case 0x3040...0x30FF, // hiragana + katakana
-             0x3400...0x4DBF, 0x4E00...0x9FFF, // Han
-             0xAC00...0xD7AF, 0xF900...0xFAFF: // Hangul syllables, compat Han
-            return true
-        default:
-            return false
-        }
     }
 }
 
@@ -102,7 +85,7 @@ public struct DictionaryChange: Equatable, Sendable {
 }
 
 public struct DictionaryResult: Equatable, Sendable {
-    /// The original transcription.
+    /// The decoder's transcription before deterministic cleanup and dictionary replacement.
     public let original: String
     /// Your spellings.
     public let text: String
@@ -234,7 +217,7 @@ public enum DictionaryPolicy {
 
     struct Step: Hashable { let kind: SeparatorKind; let word: String }
     typealias Path = [Step]
-    struct Usable { let writeAs: String; let paths: [Path] }
+    struct Usable { let id: String; let created: Date; let modified: Date; let writeAs: String; let paths: [Path] }
 
     /// Positions in priority order: `created` ascending, then the id's text.
     static func prioritized(_ entries: [DictionaryEntry]) -> [Int] {
@@ -257,7 +240,8 @@ public enum DictionaryPolicy {
                     issues[index].append(.duplicatePhrase(repeated.index, phrase: repeated.phrase, earlierWriteAs: used[repeated.path]!))
                 } else {
                     for phrase in reviewed.phrases { used[phrase.path] = reviewed.writeAs }
-                    usable.append(Usable(writeAs: reviewed.writeAs, paths: reviewed.phrases.map(\.path)))
+                    usable.append(Usable(id: entry.id.uuidString, created: entry.created, modified: entry.modified,
+                                         writeAs: reviewed.writeAs, paths: reviewed.phrases.map(\.path)))
                 }
             }
         }

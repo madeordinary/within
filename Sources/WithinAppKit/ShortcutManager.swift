@@ -306,6 +306,8 @@ public final class ShortcutManager {
     public func unregisterInsertLast() {
         if let insertLastReference { UnregisterEventHotKey(insertLastReference); self.insertLastReference = nil }
     }
+    /// The Carbon event handler holds an unretained pointer to this manager, so it must never outlive it.
+    isolated deinit { shutdown() }
     public func shutdown() {
         stopEscapeMonitor(); unregisterInsertLast()
         unregisterDictation()

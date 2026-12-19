@@ -281,7 +281,7 @@ public final class ModelDownloadBoundary: NSObject, URLSessionDataDelegate, @unc
         completionHandler(request.url.map(NetworkBoundary.permitsModelDownload) == true ? request : nil)
     }
     /// Validates `Content-Range: bytes <start>-<end>/<total>` for resumed 206 responses.
-    public static func validContentRange(_ header: String?, expectedStart: Int64, expectedTotal: Int64) -> Bool {
+    static func validContentRange(_ header: String?, expectedStart: Int64, expectedTotal: Int64) -> Bool {
         guard let header else { return false }
         let trimmed = header.trimmingCharacters(in: .whitespaces)
         guard trimmed.lowercased().hasPrefix("bytes ") else { return false }
