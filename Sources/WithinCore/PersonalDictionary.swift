@@ -43,6 +43,47 @@ public struct PersonalDictionary: Codable, Equatable, Sendable {
         guard let dictionary = try? decoder.decode(PersonalDictionary.self, from: data) else { return .unreadable }
         return .loaded(DictionaryPolicy.uniquingIDs(dictionary))
     }
+
+    /// Unique target spellings (`writeAs`) suitable for decode-time hotword biasing in Parakeet TDT v3.
+    /// Respects `enabled`, priority order, load-issue filtering, and minimum letter length (matching
+    /// FluidAudio's TDT vocabulary bias hygiene: 3+ letters, or 2+ scalars for CJK scripts).
+    public func vocabularyBiasTerms(maxTerms: Int = 64) -> [String] {
+        guard enabled, maxTerms > 0 else { return [] }
+        var seen: Set<String> = []
+        var terms: [String] = []
+        for usable in DictionaryPolicy.audit(self).usable {
+            let candidate = usable.writeAs.precomposedStringWithCanonicalMapping
+            guard Self.isUsableVocabularyBiasTerm(candidate) else { continue }
+            let key = candidate.lowercased()
+            if seen.insert(key).inserted {
+                terms.append(candidate)
+                if terms.count >= maxTerms { break }
+            }
+        }
+        return terms
+    }
+
+    private static func isUsableVocabularyBiasTerm(_ term: String) -> Bool {
+        let containsCJK = term.unicodeScalars.contains(where: isCJKScalar)
+        if containsCJK {
+            let nonWhitespace = term.filter { !$0.isWhitespace }
+            let cjkOrLetter = term.unicodeScalars.filter { isCJKScalar($0) || $0.properties.isAlphabetic }
+            return nonWhitespace.count >= 2 && cjkOrLetter.count >= 2
+        }
+        let letterCount = term.filter(\.isLetter).count
+        return letterCount >= 3
+    }
+
+    private static func isCJKScalar(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x3040...0x30FF, // hiragana + katakana
+             0x3400...0x4DBF, 0x4E00...0x9FFF, // Han
+             0xAC00...0xD7AF, 0xF900...0xFAFF: // Hangul syllables, compat Han
+            return true
+        default:
+            return false
+        }
+    }
 }
 
 /// Decoded first, before the full payload, so a newer file with a different shape is still recognized as newer.

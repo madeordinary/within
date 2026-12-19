@@ -800,6 +800,29 @@ final class PersonalDictionaryTests: XCTestCase {
                        "It's working and let's test Anthropic's model.")
         XCTAssertEqual(matcher.apply(to: "Call it support now.").text, "Call IT support now.")
     }
+
+    func testVocabularyBiasTermsRespectEnablementHygieneDeduplicationAndLimit() {
+        let entries = [
+            entry("Kubernetes", "cube netties", order: 1),
+            entry("IT", "it", order: 2),                     // < 3 letters -> skipped
+            entry("C++", "c plus plus", order: 3),           // only 1 letter -> skipped
+            entry("Dr.", "doctor", order: 4),                // < 3 letters -> skipped
+            entry("42", "forty two", order: 5),              // no letters -> skipped
+            entry("DisabledTerm", "disabled", order: 6, enabled: false),
+            entry("Bad<Term>", "bad term", order: 7),        // load issue -> skipped
+            entry("kubernetes", "cooper netties", order: 8), // case duplicate of order 1 -> skipped
+            entry("Made Ordinary", "made ordinary", order: 9),
+            entry("東京", "tokyo", order: 10),                // 2 CJK chars -> included
+            entry("Node.js", "node js", order: 11),          // 6 letters -> included
+        ]
+        let dict = PersonalDictionary(enabled: true, entries: entries)
+        XCTAssertEqual(dict.vocabularyBiasTerms(), ["Kubernetes", "Made Ordinary", "東京", "Node.js"])
+        XCTAssertEqual(dict.vocabularyBiasTerms(maxTerms: 2), ["Kubernetes", "Made Ordinary"])
+        XCTAssertEqual(dict.vocabularyBiasTerms(maxTerms: 0), [])
+
+        let disabled = PersonalDictionary(enabled: false, entries: entries)
+        XCTAssertEqual(disabled.vocabularyBiasTerms(), [])
+    }
 }
 
 /// A fixed-seed generator so property inputs are the same on every run.

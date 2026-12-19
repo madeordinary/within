@@ -11,6 +11,8 @@ import WithinCore
     /// The current dictionary, applied to saved turns, You and Others alike, whenever a meeting is shown, searched or
     /// exported. Turns are stored exactly as transcribed, and provisional text is always shown raw.
     var dictionaryMatcher: DictionaryMatcher { get }
+    /// Decode-time hotword biasing terms from the active Personal Dictionary (empty in raw fixtures or when off).
+    var vocabularyBiasTerms: [String] { get }
     var modelManifest: ModelManifest { get }
     func modelDirectory() async -> URL
     /// Nil when a meeting may start; otherwise a sentence naming what holds capture.
@@ -23,6 +25,10 @@ import WithinCore
     func requestUnload()
     func announce(_ text: String)
     func playCue(start: Bool)
+}
+
+extension MeetingHost {
+    var vocabularyBiasTerms: [String] { [] }
 }
 
 /// A meeting's sources: You always, Others when an app's sound is included.
@@ -586,10 +592,11 @@ final class MeetingCheckpointWriter: @unchecked Sendable {
         do {
             try await speech.prepare(directory: await host.modelDirectory(), manifest: host.modelManifest)
             try current(run)
-            try await speech.beginStream(MeetingSource.you.rawValue)
+            let vocabularyTerms = host.vocabularyBiasTerms
+            try await speech.beginStream(MeetingSource.you.rawValue, vocabularyTerms: vocabularyTerms)
             try current(run)
             if sources.contains(where: { $0.source == .others }) {
-                try await speech.beginStream(MeetingSource.others.rawValue, dedicatedModels: true)
+                try await speech.beginStream(MeetingSource.others.rawValue, dedicatedModels: true, vocabularyTerms: vocabularyTerms)
                 try current(run)
             }
             for source in sources {

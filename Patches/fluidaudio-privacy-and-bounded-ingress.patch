@@ -1,48 +1,82 @@
---- a/Sources/FluidAudio/Shared/AppLogger.swift
-+++ b/Sources/FluidAudio/Shared/AppLogger.swift
-@@ -61,29 +61,9 @@
-     }
- 
-     // MARK: - Console Mirroring
--    private func log(_ level: Level, _ message: String) {
--        #if DEBUG
--        logToConsole(level, message)
--        #else
--        switch level {
--        case .debug:
--            osLogger.debug("\(message)")
--        case .info:
--            osLogger.info("\(message)")
--        case .notice:
--            osLogger.notice("\(message)")
--        case .warning:
--            osLogger.warning("\(message)")
--            logToConsole(level, message)  // Also log warnings to console in release
--        case .error:
--            osLogger.error("\(message)")
--            logToConsole(level, message)  // Also log errors to console in release
--        case .fault:
--            osLogger.fault("\(message)")
--            logToConsole(level, message)  // Also log faults to console in release
--        }
--        #endif
--    }
-+    // Within privacy patch: SDK messages may contain transcript content or file paths.
-+    // Keep every SDK log sink disabled in debug AND release builds.
-+    private func log(_ level: Level, _ message: String) {}
- 
-     private func logToConsole(_ level: Level, _ message: String) {
-         let capturedLevel = level
+diff --git a/Package.swift b/Package.swift
+index 7ddaf06..a62f52d 100644
+--- a/Package.swift
++++ b/Package.swift
+@@ -27,8 +27,6 @@ let package = Package(
+             dependencies: [
+                 "FastClusterWrapper",
+                 "MachTaskSelfWrapper",
+-                // The prebuilt xcframework has no visionOS or tvOS slice.
+-                .target(name: "NemoTextProcessing", condition: .when(platforms: [.macOS, .iOS, .macCatalyst])),
+                 "LuxTtsG2pResources",
+             ],
+             path: "Sources/FluidAudio",
+@@ -47,17 +45,7 @@ let package = Package(
+                 .process("Resources")
+             ]
+         ),
+-        // Byte-exact NeMo text normalization (FST engine, all 7 languages).
+-        // Prebuilt xcframework from FluidInference/text-processing-rs v0.3.4
+-        // (macOS, iOS, iOS Simulator and Mac Catalyst slices).
+-        // Always linked on tools < 6.2; Package@swift-6.2.swift exposes it as
+-        // the opt-out `NemoTextProcessing` trait (#880, #888).
+-        .binaryTarget(
+-            name: "NemoTextProcessing",
+-            url:
+-                "https://github.com/FluidInference/text-processing-rs/releases/download/v0.3.4/NemoTextProcessing.xcframework.zip",
+-            checksum: "fdfebc5ce0938624435aa217d5425394f0b946cc0dd47bd01b66917e671be851"
+-        ),
++        // Within uses local ASR only; do not resolve the unused TTS binary.
+         .target(
+             name: "FastClusterWrapper",
+             path: "Sources/FastClusterWrapper",
+diff --git a/Package@swift-6.2.swift b/Package@swift-6.2.swift
+index 0721139..4398a79 100644
+--- a/Package@swift-6.2.swift
++++ b/Package@swift-6.2.swift
+@@ -57,11 +57,6 @@ let package = Package(
+             dependencies: [
+                 "FastClusterWrapper",
+                 "MachTaskSelfWrapper",
+-                // The prebuilt xcframework has no visionOS or tvOS slice.
+-                .target(
+-                    name: "NemoTextProcessing",
+-                    condition: .when(platforms: [.macOS, .iOS, .macCatalyst], traits: ["NemoTextProcessing"])
+-                ),
+                 .target(name: "LuxTtsG2pResources", condition: .when(traits: ["TTS"])),
+             ],
+             path: "Sources/FluidAudio",
+@@ -76,15 +71,7 @@ let package = Package(
+                 .process("Resources")
+             ]
+         ),
+-        // Byte-exact NeMo text normalization (FST engine, all 7 languages).
+-        // Prebuilt xcframework from FluidInference/text-processing-rs v0.3.4
+-        // (macOS, iOS, iOS Simulator and Mac Catalyst slices).
+-        .binaryTarget(
+-            name: "NemoTextProcessing",
+-            url:
+-                "https://github.com/FluidInference/text-processing-rs/releases/download/v0.3.4/NemoTextProcessing.xcframework.zip",
+-            checksum: "fdfebc5ce0938624435aa217d5425394f0b946cc0dd47bd01b66917e671be851"
+-        ),
++        // Within uses local ASR only; do not resolve the unused TTS binary.
+         .target(
+             name: "FastClusterWrapper",
+             path: "Sources/FastClusterWrapper",
+diff --git a/Sources/FluidAudio/ASR/Parakeet/SlidingWindow/SlidingWindowAsrManager.swift b/Sources/FluidAudio/ASR/Parakeet/SlidingWindow/SlidingWindowAsrManager.swift
+index b9f2dc2..943496e 100644
 --- a/Sources/FluidAudio/ASR/Parakeet/SlidingWindow/SlidingWindowAsrManager.swift
 +++ b/Sources/FluidAudio/ASR/Parakeet/SlidingWindow/SlidingWindowAsrManager.swift
-@@ -211,6 +211,29 @@
-         }
- 
+@@ -303,6 +303,33 @@ public actor SlidingWindowAsrManager {
          logger.info("Sliding-window ASR engine started successfully")
-+    }
-+
+     }
+ 
 +    // Within patch: a synchronous-to-the-caller, serial ingress path. The host
 +    // uses one consumer and a bounded queue, never the SDK's unbounded input stream.
++    public func withinSetCustomVocabulary(_ terms: [CustomVocabularyTerm]) async {
++        await asrManager?.setCustomVocabulary(terms)
++    }
++
 +    public func withinBegin() async throws {
 +        try config.validate()
 +        guard asrManager != nil else { throw ASRError.notInitialized }
@@ -62,62 +96,38 @@
 +        await flushRemaining()
 +        if let error = lastWindowError { throw error }
 +        return try await finish()
++    }
++
+     /// Stream audio data for transcription
+     /// - Parameter buffer: Audio buffer in any format (will be converted to 16kHz mono)
+     public func streamAudio(_ buffer: AVAudioPCMBuffer) {
+diff --git a/Sources/FluidAudio/Shared/AppLogger.swift b/Sources/FluidAudio/Shared/AppLogger.swift
+index 35a4415..fce74e5 100644
+--- a/Sources/FluidAudio/Shared/AppLogger.swift
++++ b/Sources/FluidAudio/Shared/AppLogger.swift
+@@ -103,22 +103,9 @@ public struct AppLogger: Sendable {
      }
  
-     /// Stream audio data for transcription
---- a/Package.swift
-+++ b/Package.swift
-@@ -25,7 +25,6 @@
-             dependencies: [
-                 "FastClusterWrapper",
-                 "MachTaskSelfWrapper",
--                "NemoTextProcessing",
-             ],
-             path: "Sources/FluidAudio",
-             exclude: ["ASR/Parakeet/Unified/benchmark.md"],
-@@ -34,17 +33,7 @@
-                 .process("TTS/LuxTts/G2p/Resources")
-             ]
-         ),
--        // Byte-exact NeMo text normalization (FST engine, all 7 languages).
--        // Prebuilt xcframework from FluidInference/text-processing-rs v0.3.1
--        // (macOS, iOS, iOS Simulator and Mac Catalyst slices).
--        // Always linked on tools < 6.2; Package@swift-6.2.swift exposes it as
--        // the opt-out `NemoTextProcessing` trait (#880, #888).
--        .binaryTarget(
--            name: "NemoTextProcessing",
--            url:
--                "https://github.com/FluidInference/text-processing-rs/releases/download/v0.3.1/NemoTextProcessing.xcframework.zip",
--            checksum: "5fa8c10d4ec26c1bb2413125f351a7222a4c68a23b74476680fbada7e26fc6aa"
--        ),
-+        // Within uses local ASR only; do not resolve the unused TTS binary.
-         .target(
-             name: "FastClusterWrapper",
-             path: "Sources/FastClusterWrapper",
---- a/Package@swift-6.2.swift
-+++ b/Package@swift-6.2.swift
-@@ -44,7 +44,6 @@
-             dependencies: [
-                 "FastClusterWrapper",
-                 "MachTaskSelfWrapper",
--                .target(name: "NemoTextProcessing", condition: .when(traits: ["NemoTextProcessing"])),
-             ],
-             path: "Sources/FluidAudio",
-             exclude: ["ASR/Parakeet/Unified/benchmark.md"],
-@@ -53,15 +52,7 @@
-                 .process("TTS/LuxTts/G2p/Resources")
-             ]
-         ),
--        // Byte-exact NeMo text normalization (FST engine, all 7 languages).
--        // Prebuilt xcframework from FluidInference/text-processing-rs v0.3.1
--        // (macOS, iOS, iOS Simulator and Mac Catalyst slices).
--        .binaryTarget(
--            name: "NemoTextProcessing",
--            url:
--                "https://github.com/FluidInference/text-processing-rs/releases/download/v0.3.1/NemoTextProcessing.xcframework.zip",
--            checksum: "5fa8c10d4ec26c1bb2413125f351a7222a4c68a23b74476680fbada7e26fc6aa"
--        ),
-+        // Within uses local ASR only; do not resolve the unused TTS binary.
-         .target(
-             name: "FastClusterWrapper",
-             path: "Sources/FastClusterWrapper",
+     // MARK: - Console Mirroring
+-    private func log(_ level: Level, _ message: String) {
+-        let route = AppLogger.route(for: level)
+-        if route.osLog {
+-            switch level {
+-            case .debug: osLogger.debug("\(message)")
+-            case .info: osLogger.info("\(message)")
+-            case .notice: osLogger.notice("\(message)")
+-            case .warning: osLogger.warning("\(message)")
+-            case .error: osLogger.error("\(message)")
+-            case .fault: osLogger.fault("\(message)")
+-            }
+-        }
+-        if route.console {
+-            logToConsole(level, message)
+-        }
+-    }
++    // Within privacy patch: SDK messages may contain transcript content or file paths.
++    // Keep every SDK log sink disabled in debug AND release builds.
++    private func log(_ level: Level, _ message: String) {}
+ 
+     private func logToConsole(_ level: Level, _ message: String) {
+         let capturedLevel = level

@@ -5,11 +5,11 @@ Within's original application code is MIT licensed. Third-party code and model w
 ## FluidAudio
 
 - Source: https://github.com/FluidInference/FluidAudio
-- Pinned commit: `b811a61569aa02691c99b808d08ee989b630c133`
+- Pinned commit: `a4a2679591e9c9c2fa73c417f60c5cdc1930bdfb` (v0.18.7)
 - License: Apache License 2.0. The original `LICENSE` and `ThirdPartyLicenses/` are preserved by the source preparation script.
-- Within changes: disable the SDK's centralized log sinks; expose a serial bounded-ingress path to the sliding-window recognizer; treat individual window errors as failures; remove the unused NeMo text-processing binary from dependency resolution. See `Patches/fluidaudio-privacy-and-bounded-ingress.patch`.
-- Within invokes local Parakeet ASR only. It does not expose or use the SDK's speech synthesis, diarization, speaker embedding, or cloud download APIs.
-- The upstream SDK includes third-party components. Their notices are retained in the vendor source, including fastcluster, VBx, Japanese G2P, and NeMo text processing. The unused NeMo binary is not downloaded or linked by Within.
+- Within changes: disable the SDK's centralized log sinks; expose a serial bounded-ingress path and decode-time vocabulary setter on the sliding-window recognizer; treat individual window errors as failures; remove the unused NeMo text-processing binary from dependency resolution. See `Patches/fluidaudio-privacy-and-bounded-ingress.patch`.
+- Within invokes local Parakeet ASR only (`traits: []` opts out of TTS, diarization, and NeMo text processing). It does not expose or use the SDK's speech synthesis, diarization, speaker embedding, or cloud download APIs.
+- The upstream SDK includes third-party components. Their notices are retained in the vendor source, including fastcluster, VBx, G2P components, and NeMo text processing. The unused NeMo binary is not downloaded or linked by Within.
 
 ## NVIDIA Parakeet TDT 0.6B v3
 

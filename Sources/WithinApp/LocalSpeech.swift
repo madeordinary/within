@@ -219,7 +219,7 @@ actor LocalSpeech {
 
     /// Dictation and Notes use the proven 11 s window. Smaller windows showed text sooner in a
     /// fixture comparison but left boundary fragments in the final text (Sep 27), so they are benchmark-only.
-    func begin(config: SlidingWindowAsrConfig = .default) async throws {
+    func begin(config: SlidingWindowAsrConfig = .default, vocabularyTerms: [String] = []) async throws {
         guard let models else { throw SpeechFailure.notReady }
         guard stream == nil, namedStreams.isEmpty, !startingSession else { throw SpeechFailure.busy }
         startingSession = true
@@ -228,6 +228,8 @@ actor LocalSpeech {
         let next = SlidingWindowAsrManager(config: config)
         do {
             try await next.loadModels(models)
+            guard generation == prepareGeneration, self.models != nil else { throw CancellationError() }
+            await next.withinSetCustomVocabulary(vocabularyTerms.map { CustomVocabularyTerm(text: $0) })
             guard generation == prepareGeneration, self.models != nil else { throw CancellationError() }
             try await next.withinBegin()
             guard generation == prepareGeneration, self.models != nil else { throw CancellationError() }
@@ -298,7 +300,7 @@ actor LocalSpeech {
     /// `dedicatedModels` uses a second copy from the same verified directory: two sessions sharing
     /// one model instance lost words in the Sep 27 two-stream fixture. The copy is loaded once and kept
     /// between stretches. A session that `cancelStreams()` or `unload()` overtook is never installed.
-    func beginStream(_ key: String, dedicatedModels dedicated: Bool = false) async throws {
+    func beginStream(_ key: String, dedicatedModels dedicated: Bool = false, vocabularyTerms: [String] = []) async throws {
         guard let models, let directory = loadedDirectory else { throw SpeechFailure.notReady }
         guard stream == nil, namedStreams[key] == nil, !startingSession else { throw SpeechFailure.busy }
         startingSession = true
@@ -313,6 +315,8 @@ actor LocalSpeech {
         let next = SlidingWindowAsrManager(config: .default)
         do {
             try await next.loadModels(sessionModels)
+            try stillStarting(generation)
+            await next.withinSetCustomVocabulary(vocabularyTerms.map { CustomVocabularyTerm(text: $0) })
             try stillStarting(generation)
             try await next.withinBegin()
             try stillStarting(generation)

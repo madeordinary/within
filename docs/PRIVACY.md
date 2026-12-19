@@ -32,7 +32,7 @@ Each note is one file in `~/Library/Application Support/Within/Notes/`, readable
 
 ## Personal dictionary
 
-Settings → Dictionary lets you teach Within preferred spellings for names, acronyms, and technical terms. Entries are applied locally on this Mac after transcription (with the original transcription kept available for recovery and Home's 5-minute Latest card). Nothing is uploaded, and Within never reads edits you make in other apps to learn words automatically.
+Settings → Dictionary lets you teach Within preferred spellings for names, acronyms, and technical terms. When enabled, usable target spellings (up to 64 terms of 3+ letters, or 2+ characters for CJK scripts) also guide Parakeet TDT v3's on-device decode-time vocabulary bias — using the existing local model with no extra download — in addition to deterministic post-transcription replacement (with the original transcription kept available for recovery and Home's 5-minute Latest card). Turning the dictionary off disables both decode-time biasing and post-transcription replacement. Nothing is uploaded, and Within never reads edits you make in other apps to learn words automatically.
 
 Your dictionary is saved in `~/Library/Application Support/Within/Dictionary.noindex/personal-dictionary.json`, readable only by your macOS account (folder 0700, file 0600) and replaced atomically. Like notes, it is a deliberate user setting and **is included in Time Machine backups**.
 

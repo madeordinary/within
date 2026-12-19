@@ -11,6 +11,11 @@ extension AppModel {
 
     /// A file that couldn't be read, or came from a newer version, can only be set aside or deleted.
     var canEditDictionary: Bool { dictionaryState == .missing || dictionaryState == .loaded }
+    /// Decode-time hotword biasing terms derived from the active Personal Dictionary.
+    /// Empty whenever the dictionary is hidden, off, unreadable, or from a newer version.
+    var activeVocabularyBiasTerms: [String] {
+        showsPersonalDictionary && canEditDictionary ? dictionary.vocabularyBiasTerms() : []
+    }
     /// Checks exactly what was typed, then saves it normalized. Issue positions match the fields given;
     /// blank fields are ignored. Returns the issues to show; none means the word was saved.
     func addDictionaryEntry(heardAs: [String], writeAs: String) -> [DictionaryIssue] {

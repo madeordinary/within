@@ -570,6 +570,7 @@ extension AppModel {
 /// `workerBusy` applies while it captures.
 extension AppModel: MeetingHost {
     var microphoneAuthorized: Bool { AVCaptureDevice.authorizationStatus(for: .audio) == .authorized }
+    var vocabularyBiasTerms: [String] { activeVocabularyBiasTerms }
     var modelManifest: ModelManifest { manifest }
     func modelDirectory() async -> URL { await store.directory }
 

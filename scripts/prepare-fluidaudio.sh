@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 within_root="$(cd "$(dirname "$0")/.." && pwd)"
-revision="b811a61569aa02691c99b808d08ee989b630c133"
+revision="a4a2679591e9c9c2fa73c417f60c5cdc1930bdfb"
 destination="$within_root/Vendor/FluidAudio"
 patch_file="$within_root/Patches/fluidaudio-privacy-and-bounded-ingress.patch"
 if [ -f "$destination/.within-revision" ]; then

@@ -158,7 +158,7 @@ extension AppModel {
         resumeEscapeShortcut()
         startupDiagnostics.mark(.feedbackPresented)
         // Dictionary edits during this recording apply to the next one.
-        let matcher = dictionaryMatcher, cleanupOn = cleanupEnabled
+        let matcher = dictionaryMatcher, vocabularyTerms = activeVocabularyBiasTerms, cleanupOn = cleanupEnabled
         worker = Task { [weak self] in
             guard let self else { return }
             var outcome = RecordingDeliveryOutcome.failed
@@ -190,7 +190,7 @@ extension AppModel {
                 startPulse(ring: ring, sampleRate: rate, id: id)
                 // The verified model is ready. Keep the first words in the bounded ring
                 // while the recognizer creates this utterance's decoder state.
-                try await speech.begin()
+                try await speech.begin(vocabularyTerms: vocabularyTerms)
                 try Task.checkCancellation()
                 guard session.isCurrent(id) else { throw CancellationError() }
                 startupDiagnostics.mark(.speechReady)

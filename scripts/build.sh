@@ -31,17 +31,21 @@ cp Info.plist "$bundle/Contents/Info.plist"
 mkdir -p "$within_root/.development"
 swift scripts/make-icon.swift "$within_root/.development/Within.iconset"
 iconutil -c icns "$within_root/.development/Within.iconset" -o "$bundle/Contents/Resources/Within.icns"
-for resource in "$binary_dir/Within_WithinApp.bundle" "$binary_dir/FluidAudio_FluidAudio.bundle"; do
-    destination="$bundle/Contents/Resources/$(basename "$resource")"
-    if [ -d "$destination" ]; then rm -rf "$destination"; fi
-    cp -R "$resource" "$destination"
-done
+destination="$bundle/Contents/Resources/Within_WithinApp.bundle"
+if [ -d "$destination" ]; then rm -rf "$destination"; fi
+cp -R "$binary_dir/Within_WithinApp.bundle" "$destination"
+destination="$bundle/Contents/Resources/FluidAudio_FluidAudio.bundle"
+if [ -d "$destination" ]; then rm -rf "$destination"; fi
+if [ -d "$binary_dir/FluidAudio_FluidAudio.bundle" ]; then
+    cp -R "$binary_dir/FluidAudio_FluidAudio.bundle" "$destination"
+fi
 for notice in LICENSE THIRD_PARTY_NOTICES.md; do
     if [ -f "$notice" ]; then cp "$notice" "$bundle/Contents/Resources/"; fi
 done
+rm -rf "$bundle/Contents/Resources/ThirdPartyLicenses"
 mkdir -p "$bundle/Contents/Resources/ThirdPartyLicenses"
 cp Vendor/FluidAudio/LICENSE "$bundle/Contents/Resources/ThirdPartyLicenses/FluidAudio-APACHE-2.0.txt"
-cp Vendor/FluidAudio/ThirdPartyLicenses/* "$bundle/Contents/Resources/ThirdPartyLicenses/"
+cp -R Vendor/FluidAudio/ThirdPartyLicenses/. "$bundle/Contents/Resources/ThirdPartyLicenses/"
 sparkle="$within_root/.build/artifacts/within/Sparkle"
 framework="$bundle/Contents/Frameworks/Sparkle.framework"
 mkdir -p "$framework"

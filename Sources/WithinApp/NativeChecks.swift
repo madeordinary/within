@@ -655,17 +655,20 @@ func nativeChecks(to output: URL) throws {
     let unusedDictionary = output.deletingLastPathComponent().appendingPathComponent("unused").appendingPathComponent("Dictionary.noindex")
     let offStaysEmpty = dictionaryPreview.addDictionaryEntry(heardAs: ["synthetic word"], writeAs: "Synthetic").isEmpty
         && dictionaryPreview.dictionary.entries.count == 1 && dictionaryPreview.dictionaryMatcher.isEmpty
+        && dictionaryPreview.activeVocabularyBiasTerms.isEmpty
     dictionaryPreview.previewDictionary(.missing)
     let typedSaved = dictionaryPreview.addDictionaryEntry(heardAs: ["  synthetic   word ", "", "synthetic wurd"], writeAs: " Synthetic ").isEmpty
     let typed = dictionaryPreview.dictionary.entries.first
     let normalizedSaved = dictionaryPreview.dictionary.entries.count == 1 && typed?.writeAs == "Synthetic"
         && typed?.heardAs == ["synthetic word", "synthetic wurd"] && dictionaryPreview.dictionaryMatcher.apply(to: "a synthetic wurd").text == "a Synthetic"
+        && dictionaryPreview.activeVocabularyBiasTerms == ["Synthetic"]
     let rawRefused = dictionaryPreview.addDictionaryEntry(heardAs: ["", "other\tword"], writeAs: "Other\t") == [.multilineWriteAs, .phraseCharacters(1)]
     let typedID = typed?.id ?? UUID()
     let updated = dictionaryPreview.updateDictionaryEntry(typedID, heardAs: ["synthetic phrase"], writeAs: "Synthetic").isEmpty
         && dictionaryPreview.dictionaryMatcher.apply(to: "a synthetic phrase").text == "a Synthetic"
     dictionaryPreview.setDictionaryEntry(typedID, enabled: false)
     let entryOff = dictionaryPreview.dictionary.entries.first?.enabled == false && dictionaryPreview.dictionaryMatcher.isEmpty
+        && dictionaryPreview.activeVocabularyBiasTerms.isEmpty
     dictionaryPreview.deleteDictionaryEntry(typedID)
     let entryDeleted = dictionaryPreview.dictionary.entries.isEmpty
     _ = dictionaryPreview.addDictionaryEntry(heardAs: ["synthetic word"], writeAs: "Synthetic")
@@ -792,13 +795,16 @@ func nativeChecks(to output: URL) throws {
     var everyWordOff = AppModel.previewWords
     for index in everyWordOff.entries.indices { everyWordOff.entries[index].enabled = false }
     var matchers = [defaultOff.dictionaryMatcher]
-    for loaded in [DictionaryStore.Loaded.missing, .loaded(PersonalDictionary()), .loaded(dictionaryOff), .loaded(everyWordOff)] {
+    var inactiveBiasLists = [defaultOff.activeVocabularyBiasTerms]
+    for loaded in [DictionaryStore.Loaded.missing, .loaded(PersonalDictionary()), .loaded(dictionaryOff), .loaded(everyWordOff), .unreadable, .newerVersion] {
         let model = fixture("ready")
         model.previewDictionary(loaded)
         matchers.append(model.dictionaryMatcher)
+        inactiveBiasLists.append(model.activeVocabularyBiasTerms)
     }
     let emptyDictionaryLeavesDictationUnchangedPassed = emptyDictionaryPassed && defaultOff.dictionary.entries.count == 1
         && matchers.allSatisfy { $0.isEmpty && $0.apply(to: transcribed) == DictionaryResult(unchanged: transcribed) }
+        && inactiveBiasLists.allSatisfy(\.isEmpty)
     // Home says when the dictionary can't be used, with a way to open it. Counts only, never words.
     let unreadableLine = fixture("dictation-dictionary-unreadable")
     var openedDictionary = false
