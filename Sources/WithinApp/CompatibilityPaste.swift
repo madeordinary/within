@@ -298,7 +298,10 @@ final class CompatibilityPaste {
         var handedOffRestoration = false
         defer { if !handedOffRestoration { finishRestoring() } }
         guard stillCurrent(), !Task.isCancelled else { return notSent(.focusChanged, "Canceled before paste. Your words are here.") }
-        // Final fast checks with zero AX IPC right before posting Command-V.
+        // Final focus, layout, and fast checks right before marking irreversible and posting Command-V so a same-app
+        // window/field switch or layout change during staging cannot redirect the paste.
+        guard destination.focusStillSame() else { return notSent(.focusChanged, Self.explanation(.focusChanged)) }
+        guard commandVKeyCode() == pasteKey else { return notSent(.notAccepted, "Your keyboard layout changed before paste. Your words are here.") }
         if let reason = destination.quickBlockReason() { return notSent(reason, Self.explanation(reason)) }
         if CGEventSource.keyState(.combinedSessionState, key: 53) { return notSent(.focusChanged, "Canceled before paste. Your words are here.") }
         guard staged() else { return notSent(.notAccepted, "Your clipboard changed before paste. Your words are here.") }

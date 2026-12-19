@@ -11,7 +11,7 @@ struct WithinRing {
     _Atomic int status, writers;
     _Atomic float level;
     _Atomic double sum_squares;
-    _Atomic uint64_t active;
+    _Atomic uint64_t active, active_tail;
     // Producer-only: the fixed window being measured for the speech gate.
     double window_energy;
     size_t window_fill, window_size;
@@ -65,6 +65,8 @@ int within_ring_push(WithinRing *r, const float *input, size_t count) {
     atomic_store_explicit(&r->sum_squares, atomic_load(&r->sum_squares) + energy, memory_order_relaxed);
     atomic_store_explicit(&r->level, length ? (float)sqrt(energy / length) : 0, memory_order_relaxed);
     if (audible) atomic_store_explicit(&r->active, atomic_load(&r->active) + audible, memory_order_relaxed);
+    uint64_t tail_audible = (r->window_fill > 0 && r->window_energy / (double)r->window_fill >= WITHIN_AUDIBLE_POWER) ? (uint64_t)r->window_fill : 0;
+    atomic_store_explicit(&r->active_tail, tail_audible, memory_order_relaxed);
     atomic_store_explicit(&r->count, total + length, memory_order_relaxed);
     atomic_store_explicit(&r->head, head + length, memory_order_release);
     if (total + length >= r->limit) {
@@ -109,4 +111,4 @@ double within_ring_mean_energy(const WithinRing *r) {
     uint64_t count = atomic_load(&r->count);
     return count ? atomic_load(&r->sum_squares) / count : 0;
 }
-uint64_t within_ring_active_count(const WithinRing *r) { return atomic_load(&r->active); }
+uint64_t within_ring_active_count(const WithinRing *r) { return atomic_load(&r->active) + atomic_load(&r->active_tail); }

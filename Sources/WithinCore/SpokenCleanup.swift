@@ -66,12 +66,12 @@ public enum SpokenCleanup {
     static let finiteVerbs: Set<String> = ["is", "was", "are", "were", "will", "would", "can", "could", "has", "have", "had",
                                            "does", "did", "do", "may", "might", "must", "should", "shall", "won't", "isn't",
                                            "wasn't", "aren't", "weren't", "can't", "couldn't", "doesn't", "didn't", "don't"]
-    /// Abbreviations whose period doesn't end a sentence: "Dr. Smith".
+    /// Abbreviations whose period doesn't end a sentence: "Dr. Smith", "U.S. Embassy".
     static let abbreviations: Set<String> = ["dr", "mr", "mrs", "ms", "st", "prof", "jr", "sr", "vs", "etc", "e.g", "i.e",
-                                             "inc", "ltd", "mt", "ft", "approx", "dept", "fig", "no"]
-    /// Abbreviations that end a sentence when followed by a capitalized word or end of text ("5 p.m. Bring tea."),
+                                             "inc", "ltd", "mt", "ft", "approx", "dept", "fig", "no", "u.s"]
+    /// Time abbreviations that end a sentence when followed by a capitalized word or end of text ("5 p.m. Bring tea."),
     /// and continue a sentence when followed by a lowercase word ("5 p.m. on Tuesday").
-    static let midSentenceAbbreviations: Set<String> = ["a.m", "p.m", "u.s"]
+    static let midSentenceAbbreviations: Set<String> = ["a.m", "p.m"]
     /// Short answers whose comma carries meaning: "No, um, more people can join" keeps "No, more".
     static let answers: Set<String> = ["no", "yes", "yeah", "yep", "nope", "okay", "ok", "well", "oh", "right", "sure", "so"]
     /// Words that add rather than replace: "I mean we need food too".

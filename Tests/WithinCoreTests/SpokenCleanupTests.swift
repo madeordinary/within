@@ -249,6 +249,7 @@ final class SpokenCleanupTests: XCTestCase {
         ("The board is 12\" wide. Um, send it.", "The board is 12\" wide. Send it."),
         ("Meet at 5 p.m. Bring tea. Scratch that, bring coffee.", "Meet at 5 p.m. Bring coffee."),
         ("Meet at 5 p.m. on Tuesday. Scratch that, on Wednesday.", "On Wednesday."),
+        ("Send it to the U.S. Embassy. Scratch that, send it to Paris.", "Send it to Paris."),
         ("Call May, actually June. 5 people came.", "Call May, actually June. 5 people came."),
         ("", ""),
     ]

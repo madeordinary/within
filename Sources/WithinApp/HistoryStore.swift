@@ -81,7 +81,9 @@ struct HistoryStore {
 
     func save(_ entries: [HistoryEntry]) throws {
         try removeLeftovers()
-        guard !entries.isEmpty else { try removeAll(); return }
+        // Empty saves remove only the active history file, preserving any set-aside unreadable backups
+        // until the user explicitly chooses Clear history, History off, or Delete copies.
+        guard !entries.isEmpty else { try removeCurrentFile(); return }
         let manager = FileManager.default
         try manager.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
@@ -103,6 +105,13 @@ struct HistoryStore {
             try? manager.removeItem(at: staging)
             throw error
         }
+    }
+
+    /// Removes only the active history file and staging leftovers, leaving set-aside unreadable backups intact.
+    func removeCurrentFile() throws {
+        try removeLeftovers()
+        do { try FileManager.default.removeItem(at: file) }
+        catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {}
     }
 
     /// Succeeds only when the history file, every set-aside copy, and every staging leftover are gone:

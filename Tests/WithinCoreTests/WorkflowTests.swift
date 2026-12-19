@@ -142,6 +142,15 @@ final class WorkflowTests: XCTestCase {
         clickBuf.withUnsafeBufferPointer { _ = oneSecondClick.push($0.baseAddress!, count: 48_000) }
         XCTAssertGreaterThan(oneSecondClick.meanEnergy, 0.0000002)
         XCTAssertFalse(oneSecondClick.heardSound(sampleRate: rate))
+        // A single click in a trailing incomplete 10 ms window (48,128 samples = 100 full + 128 trailing)
+        // must also register in audibleSamples (> 0, < 50 ms) and be rejected rather than hitting the zero-audible path.
+        let trailingClick = AudioRing(capacity: 48_128, sampleLimit: 48_128, sampleRate: rate)
+        var trailingBuf = [Float](repeating: 0, count: 48_128)
+        trailingBuf[48_127] = 0.1
+        trailingBuf.withUnsafeBufferPointer { _ = trailingClick.push($0.baseAddress!, count: 48_128) }
+        XCTAssertGreaterThan(trailingClick.meanEnergy, 0.0000002)
+        XCTAssertEqual(trailingClick.audibleSamples, 128)
+        XCTAssertFalse(trailingClick.heardSound(sampleRate: rate))
         // A short 100 ms spoken syllable in a 1-second clip has both energy and >= 50 ms audible windows.
         let shortWord = AudioRing(capacity: 48_000, sampleLimit: 48_000, sampleRate: rate)
         var wordBuf = [Float](repeating: 0, count: 48_000)

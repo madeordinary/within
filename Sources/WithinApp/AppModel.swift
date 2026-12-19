@@ -406,6 +406,10 @@ final class AppModel: ObservableObject {
     var phase: DictationPhase { session.phase }
     var pendingText: String { session.transcript ?? "" }
     var shortcutLabel: String { dictationShortcut.displayName }
+    /// Before first-time setup completes, only use clipboard paste if the user explicitly configured it.
+    private var pasteFallbackAuthorized: Bool {
+        compatibilityPaste && (setupComplete || UserDefaults.standard.object(forKey: Self.pasteFallbackKey) != nil)
+    }
     var canStart: Bool { phase == .ready && readyToRecord }
     private var readyToRecord: Bool { !isQuitting && !editingShortcut && !insertingLast && !workerBusy && modelInstalled && modelVerified && !modelBusy && microphoneAllowed && selectedInputAvailable }
     var selectedInputChannelAvailable: Bool { microphoneChannel >= 0 && microphoneChannel < activeInputChannelCount }
@@ -951,10 +955,8 @@ final class AppModel: ObservableObject {
         if !holding { target?.stopObserving() }
         target = nil; initialBlock = nil; pendingCapture = nil; pasteWithoutField = nil; blockedAppName = nil; forcedRecovery = nil
         stoppedEarly = false
-        // Before first-time setup completes, only use clipboard paste if the user explicitly configured it.
-        let pasteAuthorized = setupComplete || UserDefaults.standard.object(forKey: Self.pasteFallbackKey) != nil
         pasteChosenForSession = false; pasteWithoutFieldLeft = false; pasteWouldHelp = false
-        sessionPasteFallback = compatibilityPaste && pasteAuthorized
+        sessionPasteFallback = pasteFallbackAuthorized
         fromHoldShortcut = holdTrigger
         audioFlowing = false; inputVeryQuiet = false
         if !practice {
@@ -1209,17 +1211,18 @@ final class AppModel: ObservableObject {
                 if ContinuousClock.now >= nextSafetyCheck {
                     nextSafetyCheck = .now.advanced(by: .milliseconds(50))
                     if retryPendingCapture(duringRecording: true) { return }
-                    if fromHoldShortcut {
+                    if fromHoldShortcut && trailingStopTask == nil {
                         // In hybrid chord mode, wait past the 250 ms tap threshold before polling as a missed hold release.
                         let readyForHoldWatchdog = mode == .hold || dictationShortcut.isModifierOnly
                             || (shortcutDownAt.map { ProcessInfo.processInfo.systemUptime - $0 >= 0.25 } ?? true)
                         if readyForHoldWatchdog {
                             let chord = shortcut.chordState(dictationShortcut)
                             if gesture.poll(chordHeld: shortcut.isHeld(dictationShortcut)) == .stop {
-                                stop(cause: .holdWatchdog, hardwareChord: chord); return
+                                // Keep the pulse loop running through the 150 ms tail so secure-input and permission checks stay live.
+                                stop(cause: .holdWatchdog, hardwareChord: chord)
                             }
                         }
-                    } else {
+                    } else if !fromHoldShortcut {
                         // A toggle press whose release never arrived would swallow the press meant to stop.
                         gesture.clearMissedToggleRelease(chordHeld: shortcut.isHeld(dictationShortcut))
                     }
@@ -1911,7 +1914,8 @@ final class AppModel: ObservableObject {
         let front = NSWorkspace.shared.frontmostApplication
         let mine = front?.processIdentifier == ProcessInfo.processInfo.processIdentifier
         // Words whose last write may still land are never pasted too: that could double them.
-        let mayPaste = compatibilityPaste && !(pendingID != nil && recoveryReason == .uncertainWrite)
+        // Also enforce the same pre-setup paste authorization check as ordinary dictation.
+        let mayPaste = pasteFallbackAuthorized && !(pendingID != nil && recoveryReason == .uncertainWrite)
         // Read before the lookup, so a switch to another window during it can't become the paste's destination.
         let windowAtRequest = !mine ? front.flatMap(AccessibilityTarget.focusedWindow(of:)) : nil
         let captured: Result<(target: AccessibilityTarget, canReplaceSelection: Bool), TargetError> =
@@ -3299,7 +3303,7 @@ final class AppModel: ObservableObject {
             history = []
             if !previewMode, let historyStore {
                 do {
-                    try historyStore.save([])
+                    try historyStore.removeAll()
                     historyMessage = ""; historyUnsaved = false; historyDeletionPending = false; historyUnreadable = false
                     refreshHistorySetAsideCount()
                     updateInstaller?.resumeIfReady()
@@ -3328,7 +3332,7 @@ final class AppModel: ObservableObject {
         guard !historyUnreadable else { return }
         guard !previewMode, let historyStore else { historyDeletionPending = false; historyUnsaved = false; return }
         do {
-            try historyStore.save([])
+            try historyStore.removeAll()
             historyMessage = ""; historyUnsaved = false; historyDeletionPending = false; historyUnreadable = false
             refreshHistorySetAsideCount()
             updateInstaller?.resumeIfReady()
@@ -3391,8 +3395,18 @@ final class AppModel: ObservableObject {
     func clearHistory() {
         if historyDeletionPending { retryDeletingHistory(); return }
         guard !historyUnreadable else { return }
-        guard writeHistory([]) else { return }
-        refreshHistorySetAsideCount()
+        if !previewMode, let historyStore {
+            do {
+                try historyStore.removeAll()
+                historyMessage = ""; historyUnsaved = false; historyDeletionPending = false
+                refreshHistorySetAsideCount()
+                updateInstaller?.resumeIfReady()
+            } catch {
+                historyMessage = "History couldn’t be changed on this Mac. Nothing was removed."
+                announce(historyMessage); return
+            }
+        }
+        history = []
         clearLastDictationChange(); clearRecentDictation(); historyRemovalEpoch &+= 1; announce("History cleared")
     }
     /// Writes `entries` and only then shows them; false, with nothing changed, when the write fails.
@@ -3424,7 +3438,7 @@ final class AppModel: ObservableObject {
             historyUnreadable = false
             history = HistoryPolicy.prune(stored, now: Date(), retention: retention)
             if retention == .off, !stored.isEmpty || historySetAsideCount > 0 {
-                do { try historyStore.save([]); historyDeletionPending = false; historyUnsaved = false; historyMessage = ""; refreshHistorySetAsideCount() }
+                do { try historyStore.removeAll(); historyDeletionPending = false; historyUnsaved = false; historyMessage = ""; refreshHistorySetAsideCount() }
                 catch {
                     historyDeletionPending = true; historyUnsaved = true
                     historyMessage = "History is off, but previously saved dictations couldn’t be removed from this Mac yet. Try again."
@@ -4028,7 +4042,9 @@ final class AppModel: ObservableObject {
         trailingStopTask?.cancel(); trailingStopTask = nil
         capture.stop(reusingStoppedEngine: false)
         pulse?.cancel(); pulse = nil
-        if !deliveryIrreversible, isActive || isRecordingNote {
+        // Cancel reversible work (capture, transcription, or pre-paste wait) immediately so quitting cannot
+        // stage a new clipboard paste after the user chose Quit; irreversible delivery finishes accounting.
+        if !deliveryIrreversible, isActive || isRecordingNote || deliveryInFlight {
             worker?.cancel()
             restoreOutputIfNeeded()
         }

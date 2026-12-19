@@ -39,32 +39,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var quitPending: Bool { finishingMeetingToQuit || waitingForPasteToQuit }
     private var waitingForPasteToQuit = false
     /// Replies to a deferred terminate once any delivery accounting and paste clipboard restoration have finished.
+    /// Re-checks both conditions in sequence so a delivery that stages a background restoration still finishes restoring.
     private func replyToTerminate(_ quit: Bool) {
         guard quit else {
             NSApp.reply(toApplicationShouldTerminate: false)
             return
         }
         model?.beginQuitting()
-        // Stop any active microphone/note capture immediately so quitting never keeps listening while paste restores.
+        // Stop any active microphone/note capture or reversible pre-paste wait immediately.
         model?.stopCaptureForQuit()
-        guard CompatibilityPaste.restorationPending || model?.deliveryInFlight == true else {
-            shutdownModelOnce()
-            NSApp.reply(toApplicationShouldTerminate: true)
+        finishDeferredTerminateWhenReady()
+    }
+    private func finishDeferredTerminateWhenReady() {
+        if let model, model.deliveryInFlight {
+            waitingForPasteToQuit = true; refreshStatus()
+            model.whenDeliveryFinished { [weak self] in self?.finishDeferredTerminateWhenReady() }
             return
         }
-        waitingForPasteToQuit = true; refreshStatus()
-        let finish: @MainActor () -> Void = { [weak self] in
-            self?.waitingForPasteToQuit = false
-            self?.shutdownModelOnce()
-            NSApp.reply(toApplicationShouldTerminate: true)
+        if CompatibilityPaste.restorationPending {
+            waitingForPasteToQuit = true; refreshStatus()
+            CompatibilityPaste.whenRestored { [weak self] in self?.finishDeferredTerminateWhenReady() }
+            return
         }
-        CompatibilityPaste.whenRestored { [weak self] in
-            if let model = self?.model, model.deliveryInFlight {
-                model.whenDeliveryFinished { finish() }
-            } else {
-                finish()
-            }
-        }
+        waitingForPasteToQuit = false
+        shutdownModelOnce()
+        NSApp.reply(toApplicationShouldTerminate: true)
     }
     private func shutdownModelOnce() {
         guard !didShutdown else { return }

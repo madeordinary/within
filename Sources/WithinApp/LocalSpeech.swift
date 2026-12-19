@@ -223,9 +223,17 @@ actor LocalSpeech {
         guard stream == nil, namedStreams.isEmpty, !startingSession else { throw SpeechFailure.busy }
         startingSession = true
         defer { startingSession = false }
+        let generation = prepareGeneration
         let next = SlidingWindowAsrManager(config: config)
-        try await next.loadModels(models)
-        try await next.withinBegin()
+        do {
+            try await next.loadModels(models)
+            guard generation == prepareGeneration, self.models != nil else { throw CancellationError() }
+            try await next.withinBegin()
+            guard generation == prepareGeneration, self.models != nil else { throw CancellationError() }
+        } catch {
+            await next.cleanup()
+            throw error
+        }
         stream = next
     }
 

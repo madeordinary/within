@@ -440,14 +440,16 @@ extension AccessibilityTarget {
     func writeDirect(_ words: String, continuing memory: InsertionMemory? = nil,
                      stillCurrent: () -> Bool = { true }, started: () -> Void = {}) async -> Delivery {
         if let reason = evidence().blockReason { return Delivery(outcome: .notApplied(reason), written: words) }
-        let before = snapshot()
+        // `snapshot()` returns `nil` on AX stall/timeout, and an empty `FieldSnapshot` when the control cleanly
+        // reports no length/selection attributes. Never treat a stalled pre-write read as trusted confirmation.
+        guard let before = snapshot() else { return Delivery(outcome: .notApplied(.targetUnavailable), written: words) }
         let text = InsertionSpacing.prefix(for: words, after: memory, now: before) + words
         if let reason = recheck(typing: false, stillCurrent: stillCurrent) { return Delivery(outcome: .notApplied(reason), written: text) }
         started()
         guard setSelectedTextBounded(text) == .success else {
             return Delivery(outcome: .uncertain, written: text)
         }
-        guard let before, !before.isEmpty else {
+        guard !before.isEmpty else {
             return Delivery(outcome: .confirmed, written: text)
         }
         if let after = snapshot() {

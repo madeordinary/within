@@ -101,6 +101,7 @@ final class CaptureEngine {
                     // (e.g. an output-only route change like headphones plugging in), rebuild the tap on the same
                     // device and re-verify the route after restarting. Never silently switch devices or channels.
                     if !engine.isRunning, device == initialDevice, alive,
+                       observation.inputFormatUnchanged,
                        currentFormat.isEqual(format),
                        chosenChannel < Int(currentFormat.channelCount),
                        let activeRing = self.ring, activeRing.status == 0 {

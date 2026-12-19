@@ -270,10 +270,16 @@ func nativeChecks(to output: URL) throws {
     protectedHistory.startFreshHistory()
     let freshWorked = !protectedHistory.historyUnreadable && protectedHistory.historySetAsideCount == 1
         && !FileManager.default.fileExists(atPath: historyProtectedFile.path)
+    // Discarding the sole new review dictation after Start Fresh calls save([]) -> removeCurrentFile()
+    // and must NOT delete set-aside unreadable backups.
+    let secondReview = UUID()
+    protectedHistory.recordHistory("sole new review", practice: false, app: "Notes", outcome: .review, dictation: secondReview)
+    let discardedSoleReview = protectedHistory.forgetReview(of: secondReview)
+    let backupSurvivedDiscard = discardedSoleReview && protectedHistory.historySetAsideCount == 1
     protectedHistory.clearHistory()
     let clearedSetAside = protectedHistory.historySetAsideCount == 0
         && ((try? FileManager.default.contentsOfDirectory(atPath: historyProtectedDir.path).isEmpty) ?? false)
-    let historyProtectedPassed = stillUntouched && freshWorked && clearedSetAside
+    let historyProtectedPassed = stillUntouched && freshWorked && backupSurvivedDiscard && clearedSetAside
     let historyStorePassed = fileMode == 0o600 && folderMode == 0o700 && excludedFromBackup && reloaded && noStagingLeft
         && corruptRejected && setAsidePreserved && setAsideCleaned && historyProtectedPassed
     // Previews never save history; choosing Off clears the in-memory list, shorter retention prunes it.

@@ -41,8 +41,13 @@ jobs:
           .build/release/Within --native-checks /tmp/within-ci-release-checks.json
           python3 -c "import json, sys; d=json.load(open('/tmp/within-ci-release-checks.json')); failed=[k for k,v in d.items() if v is False]; print('release native-checks keys:', len(d), 'failed:', failed); sys.exit(0 if d.get('allPassed') else 1)"
           for flag in --meeting-tap-probe --insertion-probe --crash-fixture --audio-processes; do
+            out="$(.build/release/Within "$flag" 2>&1 || true)"
             if .build/release/Within "$flag" >/dev/null 2>&1; then
               echo "Release binary unexpectedly accepted $flag" >&2
+              exit 1
+            fi
+            if ! printf '%s' "$out" | grep -Fq "Unknown option."; then
+              echo "Release binary did not reject $flag as Unknown option (got: $out)" >&2
               exit 1
             fi
           done
