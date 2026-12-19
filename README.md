@@ -39,7 +39,7 @@
 - Recording starts only when you use your shortcut or choose an action such as **Start practice** or **Record** in a note. Granting Microphone permission does not start recording.
 - The speech model (about 630 MB) downloads from Hugging Face only when you choose **Download local model**. Transcription then runs locally.
 - No account, telemetry or cloud transcription.
-- Within uses the clipboard only when you choose **Copy** or turn on **Paste when Within can't type directly**.
+- Within types directly into standard Mac apps and Claude's message box. **Paste when Within can't type directly** is on by default for Chrome/Electron apps and fields that don't accept direct typing (and restores your previous clipboard); you can turn it off in Settings → Privacy. **Copy** uses the clipboard only when you choose it.
 - Automatic update checks are off until you turn them on. A check asks GitHub for this repository's release list and sends no dictation, notes or usage data. **Install Update…** downloads the signed update feed and disk image from GitHub.
 
 Read [privacy and boundaries](docs/PRIVACY.md) before trying the preview.

@@ -312,7 +312,6 @@ final class AppModel: ObservableObject {
     var stateChanged: (() -> Void)?
     var showMain: (() -> Void)?
     var showSettings: (() -> Void)?
-    var showAudioSettings: (() -> Void)?
     /// Settings → General, where the shortcut and its gesture live.
     var showGeneralSettings: (() -> Void)?
     var showModelSettings: (() -> Void)?
@@ -1541,16 +1540,31 @@ final class AppModel: ObservableObject {
         default: .milliseconds(2400)
         }
     }
+    private var pillHovered = false
     func flashOutcome(_ outcome: PillOutcome) {
         pillOutcomeTask?.cancel()
         pillOutcome = outcome; notify()
+        schedulePillDismiss(after: Self.pillOutcomeDuration(outcome))
+    }
+    func setPillHovered(_ hovered: Bool) {
+        pillHovered = hovered
+        if hovered {
+            pillOutcomeTask?.cancel(); pillOutcomeTask = nil
+        } else if pillOutcome != nil {
+            schedulePillDismiss(after: .milliseconds(1200))
+        }
+    }
+    private func schedulePillDismiss(after delay: Duration) {
+        guard !pillHovered else { return }
+        pillOutcomeTask?.cancel()
         pillOutcomeTask = Task { [weak self] in
-            try? await Task.sleep(for: Self.pillOutcomeDuration(outcome))
-            guard !Task.isCancelled, let self else { return }
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self, !pillHovered else { return }
             pillOutcome = nil; pillOutcomeTask = nil; notify()
         }
     }
-    private func clearPillOutcome() {
+    func clearPillOutcome() {
+        pillHovered = false
         pillOutcomeTask?.cancel(); pillOutcomeTask = nil
         // The panel hides at once, even when the start then stops short without another update.
         if pillOutcome != nil { pillOutcome = nil; notify() }
@@ -2131,6 +2145,10 @@ final class AppModel: ObservableObject {
         guard !previewMode else { return }
         meetingObservers.append(meetings.$phase.map { _ in () }.merge(with: meetings.$notSaved.map { _ in () }, meetings.$meeting.map { $0?.id }.removeDuplicates().map { _ in () })
             .receive(on: DispatchQueue.main).sink { [weak self] in MainActor.assumeIsolated { self?.meetingStateChanged() } })
+        // Resume a deferred Sparkle relaunch once background meeting saves finish.
+        meetingObservers.append(meetings.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] _ in
+            MainActor.assumeIsolated { self?.updateInstaller?.resumeIfReady() }
+        })
         // The status item says when the meeting app goes quiet, which changes no phase.
         meetingObservers.append(meetings.$sourceStates.map { $0[.others] }.removeDuplicates().dropFirst()
             .receive(on: DispatchQueue.main).sink { [weak self] _ in MainActor.assumeIsolated { self?.stateChanged?() } })
@@ -2695,8 +2713,15 @@ final class AppModel: ObservableObject {
         Task { [weak self] in
             guard let self else { return }
             let result = await UpdateChecker.check(currentBuild: currentBuild)
-            updateResult = result; checkingForUpdates = false
-            UserDefaults.standard.set(Date(), forKey: "lastUpdateCheck")
+            checkingForUpdates = false
+            // Don't overwrite a known available update or trigger a 7-day backoff when offline.
+            if result == .unavailable {
+                if case .available = updateResult { /* keep known available release visible */ }
+                else { updateResult = .unavailable }
+            } else {
+                updateResult = result
+                UserDefaults.standard.set(Date(), forKey: "lastUpdateCheck")
+            }
             announce(updateSummary)
         }
     }
@@ -3205,6 +3230,10 @@ final class AppModel: ObservableObject {
                 self.clearRecentDictation()
             }
         }
+        // Refresh Home ("Today") and History ("TODAY") after midnight.
+        observers.append(NotificationCenter.default.addObserver(forName: .NSCalendarDayChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.objectWillChange.send() }
+        })
         // The name of the unlock notification is UNVERIFIED; wake and becoming active again also announce.
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(screenUnlocked), name: NSNotification.Name("com.apple.screenIsUnlocked"), object: nil)
         observers.append(workspace.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
@@ -3309,9 +3338,9 @@ final class AppModel: ObservableObject {
     func requestUnload() {
         unlockWarmup?.cancel()
         capture.preventReuse()
-        // An unload already running covers a second request, such as a meeting's own after a lock. A meeting between
-        // stretches, such as a rollover saving before its next one, holds no session but would fail without the models.
-        if workerBusy || meetings.isCapturing { if !unloading { unloadAfterSession = true }; return }
+        // An unload already running covers a second request, such as a meeting's own after a lock. Never race an
+        // active download/prepare task (`modelBusy`) or capturing meeting.
+        if workerBusy || modelBusy || meetings.isCapturing { if !unloading { unloadAfterSession = true }; return }
         workerBusy = true; unloading = true; unloadAfterSession = false
         worker = Task {
             await speech.unload()

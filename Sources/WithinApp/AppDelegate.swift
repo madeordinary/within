@@ -28,6 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var newMeetingItem: NSMenuItem?
     private var localKeyMonitor: Any?
     private var lockDescriptor: Int32 = -1
+    private var didShutdown = false
     private var finishingMeetingToQuit = false
     /// Quit is waiting for a meeting to save or a paste to put the clipboard back: the Quit items are off meanwhile, since
     /// a second terminate while AppKit waits quits at once.
@@ -35,12 +36,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var waitingForPasteToQuit = false
     /// Replies to a deferred terminate once any paste has put the previous clipboard back.
     private func replyToTerminate(_ quit: Bool) {
-        guard quit, CompatibilityPaste.restorationPending else { NSApp.reply(toApplicationShouldTerminate: quit); return }
+        guard quit, CompatibilityPaste.restorationPending else {
+            if quit { shutdownModelOnce() }
+            NSApp.reply(toApplicationShouldTerminate: quit)
+            return
+        }
         waitingForPasteToQuit = true; refreshStatus()
         CompatibilityPaste.whenRestored { [weak self] in
             self?.waitingForPasteToQuit = false
+            self?.shutdownModelOnce()
             NSApp.reply(toApplicationShouldTerminate: true)
         }
+    }
+    private func shutdownModelOnce() {
+        guard !didShutdown else { return }
+        didShutdown = true
+        model?.shutdown()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -48,15 +59,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         do {
             let base = try applicationDirectory()
             try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            lockDescriptor = open(base.appendingPathComponent("instance.lock").path, O_CREAT | O_RDWR, 0o600)
-            guard lockDescriptor >= 0, flock(lockDescriptor, LOCK_EX | LOCK_NB) == 0 else {
-                NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "com.madeordinary.Within").first(where: { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier })?.activate()
-                NSApp.terminate(nil); return
+            lockDescriptor = open(base.appendingPathComponent("instance.lock").path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+            guard lockDescriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            if flock(lockDescriptor, LOCK_EX | LOCK_NB) != 0 {
+                let code = errno
+                if code == EWOULDBLOCK || code == EAGAIN {
+                    NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "com.madeordinary.Within").first(where: { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier })?.activate()
+                    NSApp.terminate(nil); return
+                }
+                throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
             }
             model = AppModel(manifest: try loadManifest(), base: base)
             model.showMain = { [weak self] in self?.showMainWindow() }
             model.showSettings = { [weak self] in self?.showSettingsWindow() }
-            model.showAudioSettings = { [weak self] in self?.showSettingsWindow(section: "Audio") }
             model.showGeneralSettings = { [weak self] in self?.showSettingsWindow(section: "General") }
             model.showPrivacySettings = { [weak self] in self?.showSettingsWindow(section: "Privacy") }
             model.showModelSettings = { [weak self] in
@@ -112,7 +127,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             NSApp.terminate(nil)
         }
     }
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { showMainWindow(); return true }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if let mainWindow { present(mainWindow) } else { showMainWindow() }
+        return true
+    }
     /// The meeting capsule shows only while another app is in front. Within in front also means no lock is in the way, in
     /// case the unlock wasn't heard.
     func applicationDidBecomeActive(_ notification: Notification) {
@@ -171,14 +189,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             }
             return .terminateLater
         }
-        if model.isRecordingNote {
+        if model.isRecordingNote, !Self.quitIsPowerOff {
             let alert = NSAlert(); alert.messageText = "Quit while recording a note?"
             alert.informativeText = model.recordingNoteUnsaved
                 ? "Within couldn’t save this note recently, so words since its last successful save will be lost. Choose Stop in the note first and check that it saves."
                 : "Your note is saved about every ten seconds. Words from the last few seconds may be lost. Choose Stop in the note first to keep everything."
             alert.addButton(withTitle: "Keep Within open"); alert.addButton(withTitle: "Quit anyway")
             if runConfirmation(alert) != .alertSecondButtonReturn { return .terminateCancel }
-        } else if model.phase != .ready || !model.heldWords.isEmpty {
+        } else if !model.isRecordingNote, (model.phase != .ready || !model.heldWords.isEmpty), !Self.quitIsPowerOff {
             let alert = NSAlert()
             alert.messageText = model.phase != .ready ? "Quit and discard this dictation?"
                 : model.heldWords.count == 1 ? "Quit and discard your earlier words?" : "Quit and discard \(model.heldWords.count) earlier dictations?"
@@ -187,11 +205,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             alert.addButton(withTitle: "Keep Within open"); alert.addButton(withTitle: "Quit and discard")
             if runConfirmation(alert) != .alertSecondButtonReturn { return .terminateCancel }
         }
-        model.shutdown()
-        // A paste still holding the clipboard puts the previous contents back first, at most 700 ms after its key.
-        guard CompatibilityPaste.restorationPending else { return .terminateNow }
-        replyToTerminate(true)
-        return .terminateLater
+        // A paste still holding the clipboard puts the previous contents back first (up to 2 seconds after its key),
+        // before shutting down the model so delivery accounting stays consistent.
+        if CompatibilityPaste.restorationPending {
+            replyToTerminate(true)
+            return .terminateLater
+        }
+        shutdownModelOnce()
+        return .terminateNow
     }
     /// Every quit path first writes pending note edits and retries failed ones; if a note still can't be saved,
     /// the person decides. Logout, restart and shutdown never wait on an alert.
@@ -214,7 +235,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         return [kAEShutDown, kAERestart, kAELogOut, kAEReallyLogOut, kAEShowRestartDialog, kAEShowShutdownDialog].map { OSType($0) }.contains(reason)
     }
     func applicationWillTerminate(_ notification: Notification) {
-        model?.shutdown()
+        shutdownModelOnce()
         if let localKeyMonitor { NSEvent.removeMonitor(localKeyMonitor) }
         if lockDescriptor >= 0 { close(lockDescriptor) }
     }
@@ -618,7 +639,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let active = model.phase == .preparing || model.phase == .recording || model.phase == .transcribing
         actionItem?.title = model.isRecordingNote ? "Stop Note Recording" : model.isActive ? "Stop and Transcribe" : "Start Dictation"
         actionItem?.isEnabled = model.isActive || model.canStartDictationHoldingWords
-        cancelItem?.isEnabled = active && !model.deliveryIrreversible
+        cancelItem?.isEnabled = active && !model.deliveryIrreversible && !model.isRecordingNote
         // Dictation's items would stop the meeting's session; a meeting has its own controls.
         let meeting = model.activeCapture == .meeting
         actionItem?.isHidden = meeting; cancelItem?.isHidden = meeting

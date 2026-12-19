@@ -14,6 +14,7 @@ import sys
 PUBLIC_PATHS = frozenset("""
 .gitattributes
 .gitignore
+.github/workflows/ci.yml
 .github/workflows/publication.yml
 CODE_OF_CONDUCT.md
 CONTRIBUTING.md

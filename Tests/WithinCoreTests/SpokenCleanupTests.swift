@@ -241,6 +241,12 @@ final class SpokenCleanupTests: XCTestCase {
         ("Meet at 3:30, actually 4:15.", "Meet at 4:15."),
         ("Is it Tuesday, actually?", "Is it Tuesday, actually?"),
         ("Hello. Scratch that, hi.", "Hi."),
+        ("Hello. Scratch that. Hi.", "Hi."),
+        ("Do not send it. Scratch that, send it.", "Do not send it. Scratch that, send it."),
+        ("Call May, actually June.", "Call May, actually June."),
+        ("Thanks April, sorry, May.", "Thanks April, sorry, May."),
+        ("Set it to -5, actually 6.", "Set it to -5, actually 6."),
+        ("The board is 12\" wide. Um, send it.", "The board is 12\" wide. Send it."),
         ("", ""),
     ]
 
@@ -304,6 +310,8 @@ final class FinishedWordsTests: XCTestCase {
         XCTAssertEqual(SpokenCleanup.clean("I can meet Friday, actually Monday, I mean", complete: false).text,
                        "I can meet Friday, actually Monday, I mean")
         XCTAssertEqual(SpokenCleanup.clean("I can meet Friday, actually Monday", complete: true).text, "I can meet Monday")
+        XCTAssertEqual(SpokenCleanup.clean("Send the file. Scratch that, wait", complete: false).text, "Send the file. Scratch that, wait")
+        XCTAssertEqual(SpokenCleanup.clean("Do not send it. Scratch that, send", complete: false).text, "Do not send it. Scratch that, send")
     }
 
     func testNothingToCleanIsUnchanged() {

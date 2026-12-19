@@ -225,16 +225,18 @@ struct HistorySection: View {
                  : filtered ? "No dictations match “\(query)” with these filters." : "No dictations match “\(query)”.")
                 .font(.system(size: 12)).foregroundStyle(Palette.secondary)
         }
-        ForEach(days, id: \.key) { day, items in
-            VStack(alignment: .leading, spacing: 6) {
-                Text(Self.title(for: day).uppercased()).font(.system(size: 10, weight: .semibold)).tracking(0.6)
-                    .foregroundStyle(Palette.secondary).accessibilityAddTraits(.isHeader)
-                VStack(spacing: 0) {
-                    ForEach(Array(items.enumerated()), id: \.element.id) { index, entry in
-                        if index > 0 { Divider().padding(.leading, 84) }
-                        HistoryRow(entry: entry, copy: { model.copyHistoryEntry(entry) }, delete: { model.deleteHistoryEntry(entry.id) })
-                    }
-                }.withinSurface(padding: 2)
+        LazyVStack(alignment: .leading, spacing: 14) {
+            ForEach(days, id: \.key) { day, items in
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(Self.title(for: day).uppercased()).font(.system(size: 10, weight: .semibold)).tracking(0.6)
+                        .foregroundStyle(Palette.secondary).accessibilityAddTraits(.isHeader)
+                    LazyVStack(spacing: 0) {
+                        ForEach(Array(items.enumerated()), id: \.element.id) { index, entry in
+                            if index > 0 { Divider().padding(.leading, 84) }
+                            HistoryRow(entry: entry, copy: { model.copyHistoryEntry(entry) }, delete: { model.deleteHistoryEntry(entry.id) })
+                        }
+                    }.withinSurface(padding: 2)
+                }
             }
         }
     }
@@ -252,26 +254,39 @@ struct HistoryRow: View {
     let copy: () -> Void
     let delete: () -> Void
     @State private var hovering = false
+    @State private var expanded = false
+    @State private var confirmingDelete = false
+    private var canExpand: Bool { entry.text.count > 160 || entry.text.contains("\n") }
     var body: some View {
         let time = entry.date.formatted(date: .omitted, time: .shortened)
         HStack(alignment: .firstTextBaseline, spacing: 14) {
             Text(time).font(.system(size: 11).monospacedDigit()).foregroundStyle(Palette.secondary)
                 .frame(width: 58, alignment: .leading)
             VStack(alignment: .leading, spacing: 4) {
-                Text(entry.text).font(.system(size: 13)).lineLimit(3).textSelection(.enabled)
-                // Where the words went: the app's name and what happened, never anything from the field.
-                if let place = entry.placeLabel {
-                    Text(place).font(.system(size: 11)).foregroundStyle(Palette.secondary)
+                Text(entry.text).font(.system(size: 13)).lineLimit(expanded ? nil : 3).textSelection(.enabled)
+                HStack(spacing: 10) {
+                    // Where the words went: the app's name and what happened, never anything from the field.
+                    if let place = entry.placeLabel {
+                        Text(place).font(.system(size: 11)).foregroundStyle(Palette.secondary)
+                    }
+                    if canExpand {
+                        Button(expanded ? "Show less" : "Show more") { expanded.toggle() }
+                            .buttonStyle(.link).font(.system(size: 11))
+                    }
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
-            HStack(spacing: 2) {
+            HStack(spacing: 8) {
                 Button(action: copy) { Image(systemName: "doc.on.doc").frame(width: 24, height: 22) }
                     .help("Copy").accessibilityLabel("Copy dictation from \(time)" + (entry.placeLabel.map { ", \($0)" } ?? ""))
-                Button(action: delete) { Image(systemName: "trash").frame(width: 24, height: 22) }
-                    .help("Delete").accessibilityLabel("Delete dictation from \(time)" + (entry.placeLabel.map { ", \($0)" } ?? ""))
+                Button { confirmingDelete = true } label: { Image(systemName: "trash").frame(width: 24, height: 22) }
+                    .help("Delete…").accessibilityLabel("Delete dictation from \(time)" + (entry.placeLabel.map { ", \($0)" } ?? ""))
             }.buttonStyle(.borderless).foregroundStyle(hovering ? Palette.text : Palette.secondary)
         }.padding(.horizontal, 14).padding(.vertical, 11).contentShape(Rectangle())
             .onHover { hovering = $0 }
             .accessibilityElement(children: .contain)
+            .confirmationDialog("Delete this dictation from history?", isPresented: $confirmingDelete) {
+                Button("Delete", role: .destructive, action: delete)
+                Button("Keep", role: .cancel) {}
+            } message: { Text("Removed dictations cannot be recovered.") }
     }
 }

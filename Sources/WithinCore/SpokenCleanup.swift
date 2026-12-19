@@ -38,6 +38,11 @@ public enum SpokenCleanup {
     static let relativeDays: Set<String> = ["today", "tomorrow", "tonight", "yesterday"]
     static let months: Set<String> = ["january", "february", "march", "april", "may", "june", "july", "august",
                                       "september", "october", "november", "december"]
+    /// Month names that are also common given names ("Call May, actually June", "Thanks April, sorry, May").
+    /// Require calendar context before swapping them so names are never deleted.
+    static let ambiguousMonths: Set<String> = ["april", "may", "june", "august"]
+    static let calendarContext: Set<String> = ["in", "on", "by", "until", "before", "after", "since", "from", "during",
+                                               "next", "last", "this", "of", "for", "through", "thru", "around", "early", "mid", "late"]
     static let numberWords: Set<String> = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
                                            "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen",
                                            "seventeen", "eighteen", "nineteen", "twenty", "thirty", "forty", "fifty",
@@ -63,7 +68,7 @@ public enum SpokenCleanup {
                                            "wasn't", "aren't", "weren't", "can't", "couldn't", "doesn't", "didn't", "don't"]
     /// Abbreviations whose period doesn't end a sentence: "Dr. Smith".
     static let abbreviations: Set<String> = ["dr", "mr", "mrs", "ms", "st", "prof", "jr", "sr", "vs", "etc", "e.g", "i.e",
-                                             "inc", "ltd", "mt", "ft", "approx", "dept", "fig", "no."]
+                                             "inc", "ltd", "mt", "ft", "approx", "dept", "fig", "no", "a.m", "p.m", "u.s"]
     /// Short answers whose comma carries meaning: "No, um, more people can join" keeps "No, more".
     static let answers: Set<String> = ["no", "yes", "yeah", "yep", "nope", "okay", "ok", "well", "oh", "right", "sure", "so"]
     /// Words that add rather than replace: "I mean we need food too".
@@ -113,23 +118,38 @@ public enum SpokenCleanup {
             var j = i
             while j < s.endIndex, !s[j].isWhitespace { j = s.index(after: j) }
             let raw = String(s[i..<j])
-            let core = raw.trimmingCharacters(in: edgePunctuation).replacingOccurrences(of: "’", with: "'").lowercased()
+            var core = raw.trimmingCharacters(in: edgePunctuation).replacingOccurrences(of: "’", with: "'").lowercased()
+            // Preserve a leading minus sign before a digit ("-5", "-3.5") so negative numbers aren't treated as unsigned.
+            let strippedPrefix = raw.trimmingCharacters(in: CharacterSet(charactersIn: ",.;:!?\"“”‘’()[]…—"))
+            if strippedPrefix.hasPrefix("-"), let next = strippedPrefix.dropFirst().first, next.isNumber {
+                core = "-" + core
+            }
             let open = curly > 0 || single > 0 || straight || brackets > 0
             // A closing ’ at a word's end closes ‘…’; inside a word it's an apostrophe.
             let closesSingle = single > 0 && raw.trimmingCharacters(in: CharacterSet(charactersIn: ",.;:!?")).hasSuffix("’")
+            var prevChar: Character?
+            var hasInchMark = false
             for c in raw {
                 switch c {
                 case "“": curly += 1
                 case "”": curly = max(0, curly - 1)
-                case "\"": straight.toggle()
+                case "\"":
+                    // An inch/seconds mark immediately after a digit ("12\"") isn't an opening quote that poisons later text.
+                    if !straight, let p = prevChar, p.isNumber { hasInchMark = true }
+                    else { straight.toggle() }
                 case "‘": single += 1
                 case "(", "[": brackets += 1
                 case ")", "]": brackets = max(0, brackets - 1)
                 default: break
                 }
+                prevChar = c
             }
             if closesSingle { single = max(0, single - 1) }
-            out.append(Token(range: i..<j, raw: raw, core: core, quoted: open || raw.contains(where: delimiters.contains)))
+            let tokenHasDelimiter = raw.contains { c in
+                if c == "\"" && hasInchMark { return false }
+                return delimiters.contains(c)
+            }
+            out.append(Token(range: i..<j, raw: raw, core: core, quoted: open || tokenHasDelimiter))
             i = j
         }
         return out
@@ -365,20 +385,28 @@ public enum SpokenCleanup {
                 // Quoted or bracketed words are mentioned, not spoken: ("2, actually 3", "scratch that").
                 guard !(cueStart - 1...cueEnd).contains(where: { toks[$0].quoted }) else { continue }
                 let scratch = cue == ["scratch", "that"]
-                // "scratch that", "no wait" and "wait no" need a pause after them: never "scratch that itch" or
-                // "no, wait 2 seconds".
-                if scratch || cue == ["no", "wait"] || cue == ["wait", "no"] { guard cueLast.raw.hasSuffix(",") else { continue } }
-                guard !endsSentence(cueLast.raw) else { continue }
+                // "scratch that" needs a comma or period pause after it; "no wait" and "wait no" need a comma pause.
+                if scratch {
+                    guard cueLast.raw.hasSuffix(",") || cueLast.raw.hasSuffix(".") else { continue }
+                } else {
+                    if cue == ["no", "wait"] || cue == ["wait", "no"] { guard cueLast.raw.hasSuffix(",") else { continue } }
+                    guard !endsSentence(cueLast.raw) else { continue }
+                }
                 // With cues stacked ("no wait, I mean the blue one"), only the last can be read safely.
                 guard !startsCue(toks, at: cueEnd) else { continue }
                 let removedText = { (from: Int) in String(s[toks[from].range.lowerBound..<next.range.lowerBound]).trimmingCharacters(in: .whitespaces) }
 
-                // "Scratch that," right after a sentence takes back that sentence, and nothing earlier; never
-                // mid-sentence, and never before "and …" ("Scratch that, and you'll ruin it").
+                // "Scratch that," (or "Scratch that.") right after a sentence takes back that sentence, and nothing
+                // earlier; never mid-sentence, never before "and …", never on an unfinished recording's last sentence,
+                // and never when a negation governs the taken-back or replacement sentence.
                 if scratch {
                     guard endsSentence(last.raw), !["and", "or", "but", "so", "then", "because"].contains(next.core) else { continue }
                     let from = sentenceStart(toks, containing: cueStart - 1)
+                    let afterEnd = sentenceEnd(toks, from: cueEnd)
+                    guard complete || afterEnd < toks.count || endsSentence(toks[toks.count - 1].raw) else { continue }
                     guard !toks[from..<cueStart].contains(where: \.quoted) else { continue }
+                    guard !(from..<cueStart).contains(where: { isNegation(toks[$0].core) }),
+                          !(cueEnd..<afterEnd).contains(where: { isNegation(toks[$0].core) }) else { continue }
                     return Cut(range: toks[from].range.lowerBound..<next.range.lowerBound,
                                changes: [CleanupChange(kind: .correction, removed: removedText(from))])
                 }
@@ -405,6 +433,14 @@ public enum SpokenCleanup {
                         if isYear(last.core) || isYear(next.core) { ok = false }
                         if last.core == "one", let before, oneModifiers.contains(before.core) || before.core.hasSuffix("ed") { ok = false }
                         if cueEnd + 1 < toks.count, isNumber(kind(toks[cueEnd + 1])) || quantityWords.contains(toks[cueEnd + 1].core) { ok = false }
+                    }
+                    if xKind == .month, ambiguousMonths.contains(last.core) || ambiguousMonths.contains(next.core) {
+                        // April/May/June/August can be people's names ("Call May, actually June"): require calendar context.
+                        let before = cueStart >= 2 ? toks[cueStart - 2] : nil
+                        let after = cueEnd + 1 < toks.count ? toks[cueEnd + 1] : nil
+                        let hasCalendarBefore = before.map { calendarContext.contains($0.core) } == true
+                        let hasDayAfter = after.map { isNumber(kind($0)) } == true
+                        if !hasCalendarBefore && !hasDayAfter { ok = false }
                     }
                     if ok, closesSentence(toks, at: cueEnd, kind: xKind, complete: complete) {
                         return Cut(range: last.range.lowerBound..<next.range.lowerBound,

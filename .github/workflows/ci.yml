@@ -1,0 +1,26 @@
+name: macOS CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  build-and-test:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check publication policy and tooling tests
+        run: |
+          python3 scripts/publication_policy.py --all-history
+          python3 -m unittest discover -s Tests/Tooling -p 'test_*.py'
+      - name: Run Swift tests and C11 audio ring TSan stress
+        run: ./scripts/test.sh
+      - name: Build Within app target
+        run: swift build
+      - name: Run synthetic native checks
+        run: |
+          .build/debug/Within --native-checks /tmp/within-ci-native-checks.json
+          python3 -c "import json, sys; d=json.load(open('/tmp/within-ci-native-checks.json')); failed=[k for k,v in d.items() if v is False]; print('native-checks keys:', len(d), 'failed:', failed); sys.exit(0 if d.get('allPassed') else 1)"

@@ -609,7 +609,14 @@ struct SessionStatusView: View {
                 .padding(.horizontal, 12).padding(.vertical, 7)
                 .background(Palette.tint.opacity(0.5), in: Capsule())
             Spacer(minLength: 6)
-            if model.isActive { Button("Stop", action: model.stop).primaryAction(); Button("Cancel", action: model.cancel).quietAction() }
+            if model.isActive {
+                if model.isRecordingNote {
+                    Button("Stop & Save", action: model.stop).primaryAction()
+                } else {
+                    Button("Stop", action: model.stop).primaryAction()
+                    Button("Cancel", action: model.cancel).quietAction()
+                }
+            }
             else if !reviewOnPage, model.phase == .recovery || (!model.heldWords.isEmpty && !model.workerBusy) { Button("Review words") { model.showRecovery?() }.primaryAction() }
             else if model.workerBusy { ProgressView().controlSize(.small).accessibilityLabel("Finishing current work") }
         }.onChange(of: focusRequest) { messageFocused = true }
@@ -1062,12 +1069,18 @@ struct PillView: View {
         if let outcome { outcomeBody(outcome) } else { recordingBody }
     }
     @ViewBuilder private func outcomeBody(_ outcome: AppModel.PillOutcome) -> some View {
-        if outcome == .review || outcome == .uncertain {
-            // The words are waiting and Within's window stays put; clicking the pill opens them.
-            Button { model.showRecovery?() } label: { outcomeLabel(outcome) }.buttonStyle(.plain)
-                .help("Open your words in Within")
-                .accessibilityLabel(outcome == .review ? "Not inserted. Review your words" : "Check the field. Review your words")
-        } else { outcomeLabel(outcome) }
+        Group {
+            if outcome == .review || outcome == .uncertain {
+                // The words are waiting and Within's window stays put; clicking the pill opens them and dismisses the pill.
+                Button { model.clearPillOutcome(); model.showRecovery?() } label: { outcomeLabel(outcome) }.buttonStyle(.plain)
+                    .help("Open your words in Within")
+                    .accessibilityLabel(outcome == .review ? "Not inserted. Review your words" : "Check the field. Review your words")
+            } else if outcome == .failed {
+                Button { model.clearPillOutcome(); model.showMain?() } label: { outcomeLabel(outcome) }.buttonStyle(.plain)
+                    .help("Open Within to see what happened")
+                    .accessibilityLabel("Didn’t finish. Open Within")
+            } else { outcomeLabel(outcome) }
+        }.onHover { model.setPillHovered($0) }
     }
     private func outcomeLabel(_ outcome: AppModel.PillOutcome) -> some View {
         let look = Self.outcomeLook(outcome)
@@ -1119,14 +1132,19 @@ struct PillView: View {
             .background(ink, in: Capsule())
             .overlay(Capsule().stroke(.white.opacity(0.1)))
             .environment(\.colorScheme, .dark)
-            .onChange(of: model.level) { _, level in
-                levels = Array((levels.isEmpty ? LevelBars.seed(0) : levels).dropFirst()) + [CGFloat(level)]
+            .onChange(of: model.audioFlowing) { _, flowing in
+                if !flowing { levels = [] }
+            }
+            .onChange(of: model.elapsed) { _, _ in
+                guard model.phase == .recording && model.audioFlowing else { return }
+                levels = Array((levels.isEmpty ? LevelBars.seed(0) : levels).dropFirst()) + [CGFloat(model.level)]
             }
     }
 }
 
 /// A short rolling history of the in-memory input level; nothing is stored.
 struct LevelBars: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     static let count = 14
     let levels: [CGFloat]
     let color: Color
@@ -1138,7 +1156,7 @@ struct LevelBars: View {
             ForEach(Array(levels.suffix(Self.count).enumerated()), id: \.offset) { _, level in
                 Capsule().fill(color).frame(width: 2.5, height: max(3, min(22, 3 + level * 26)))
             }
-        }.frame(width: 60, height: 24).animation(.easeOut(duration: 0.12), value: levels)
+        }.frame(width: 60, height: 24).animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: levels)
     }
 }
 

@@ -465,7 +465,7 @@ struct SettingsView: View {
             case "About":
                 Brand()
                 Text("A little more room to think.").font(Typography.display(24))
-                Text("Within, by Made Ordinary\nEngineering preview · \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "development")")
+                Text("Within, by Made Ordinary\nEngineering preview · \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "development") (build \(model.currentBuild))")
                     .font(.system(size: 13)).foregroundStyle(Palette.secondary)
                 Text("A free, open-source Mac app for local English dictation. This engineering preview is still being tested across apps, accessibility settings and supported Macs.")
                     .font(.system(size: 12)).foregroundStyle(Palette.secondary)
