@@ -1556,8 +1556,11 @@ func nativeChecks(to output: URL) throws {
         let start = model.reminderStartNotes()
         cancelledStarts.append(start == nil ? nil : finished { await start!.value })
     }
-    let meetingReminderStartCancelledByBoundaryOrQuitPassed = cancelledStarts == [false, false] && cancelledWindows == 0
-        && [lockedWhileFinishing, quitWhileFinishing].allSatisfy { $0.meetings.previewRequests == [.finish] && $0.meetings.phase == .finished && $0.meetingReminder == nil }
+    let cancelledMatches = cancelledStarts == [false, false] as [Bool?] && cancelledWindows == 0
+    let cancelledStatesFinished = [lockedWhileFinishing, quitWhileFinishing].allSatisfy {
+        $0.meetings.previewRequests == [.finish] && $0.meetings.phase == .finished && $0.meetingReminder == nil
+    }
+    let meetingReminderStartCancelledByBoundaryOrQuitPassed = cancelledMatches && cancelledStatesFinished
     // Notes that can't start once the reminder has closed: Within comes forward on New meeting, which says why. Not after a
     // lock, and not once that meeting went on.
     var failureWindows = 0
@@ -1832,7 +1835,12 @@ func nativeChecks(to output: URL) throws {
         && choose(dismissMenu, "Dismiss Reminder") && dismissStatus.meetingReminder == nil
         && snoozeStatus.meetings.previewRequests.isEmpty && dismissStatus.meetings.previewRequests.isEmpty
     let bothMenu = statusMenu(fixture("meeting-reminder-while-paused"))
-    let bothPassed = visibleTitles(bothMenu) == [menuHead, "Meeting · 12:34", "Meeting notes are paused", "Resume Meeting"] + meetingActions + ["-"] + reminderItems + menuTail
+    var expectedBoth: [String] = [menuHead, "Meeting · 12:34", "Meeting notes are paused", "Resume Meeting"]
+    expectedBoth += meetingActions
+    expectedBoth.append("-")
+    expectedBoth += reminderItems
+    expectedBoth += menuTail
+    let bothPassed = visibleTitles(bothMenu) == expectedBoth
     // After Within closed unexpectedly during a meeting: a line and Show Meetings until it is opened.
     let recoveredStatus = counted("meetings-library"), recoveredMenu = statusMenu(recoveredStatus)
     let shownBeforeRecovered = windowsShown
