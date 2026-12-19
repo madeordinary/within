@@ -91,14 +91,16 @@ public struct InsertionMemory: Equatable {
 public enum InsertionSpacing {
     /// Characters that attach to the word before them, so no space goes in front of them.
     static let attaching: Set<Character> = [",", ".", ";", ":", "!", "?", ")", "]", "}", "%", "…", "'", "’"]
+    /// Opening delimiters and prefix characters (from Within's own last insertion) that attach to the next word.
+    static let openingAttach: Set<Character> = ["(", "[", "{", "\"", "“", "‘", "/", "\\", "@", "#", "$", "—"]
 
     /// " " when the field is exactly as Within left it (the same length, the caret where Within's words ended, nothing
-    /// selected), Within's last character wasn't a space, and the new words don't start with punctuation that attaches
-    /// to the word before. Otherwise "". Typing, deleting, clicking elsewhere or selecting text changes the snapshot,
-    /// so Within never guesses about text it didn't write.
+    /// selected), Within's last character wasn't whitespace or an opening delimiter/prefix, and the new words don't
+    /// start with punctuation that attaches to the word before. Otherwise "". Typing, deleting, clicking elsewhere or
+    /// selecting text changes the snapshot, so Within never guesses about text it didn't write.
     public static func prefix(for words: String, after memory: InsertionMemory?, now: FieldSnapshot?) -> String {
         guard let memory, let now, now == memory.after, let first = words.first, !memory.lastCharacter.isWhitespace,
-              !first.isWhitespace, !attaching.contains(first) else { return "" }
+              !openingAttach.contains(memory.lastCharacter), !first.isWhitespace, !attaching.contains(first) else { return "" }
         return " "
     }
 }

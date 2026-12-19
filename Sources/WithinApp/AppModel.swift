@@ -65,6 +65,37 @@ final class AppModel: ObservableObject {
         UserDefaults.standard.set(microphoneUID, forKey: "microphoneUID")
         if microphoneChannel >= activeInputChannelCount { microphoneChannel = 0 }
     } }
+    /// Where the floating recording pill sits. Top avoids chat composers; dragging switches to custom.
+    enum PillPlacement: String, CaseIterable { case top, bottom, custom }
+    @Published var pillPlacement: PillPlacement { didSet {
+        guard !previewMode else { return }
+        UserDefaults.standard.set(pillPlacement.rawValue, forKey: "pillPlacement")
+        notify()
+    } }
+    private(set) var pillCustomFraction: CGPoint?
+    func rememberPillPosition(_ origin: NSPoint, in visibleFrame: NSRect) {
+        guard !previewMode, visibleFrame.width > PillView.width, visibleFrame.height > PillView.height else { return }
+        let fx = min(1, max(0, (origin.x - visibleFrame.minX) / (visibleFrame.width - PillView.width)))
+        let fy = min(1, max(0, (origin.y - visibleFrame.minY) / (visibleFrame.height - PillView.height)))
+        pillCustomFraction = CGPoint(x: fx, y: fy)
+        UserDefaults.standard.set(Double(fx), forKey: "pillCustomX")
+        UserDefaults.standard.set(Double(fy), forKey: "pillCustomY")
+        if pillPlacement != .custom { pillPlacement = .custom }
+    }
+    func resetPillPosition(to placement: PillPlacement = .top) {
+        pillCustomFraction = nil
+        if !previewMode {
+            UserDefaults.standard.removeObject(forKey: "pillCustomX")
+            UserDefaults.standard.removeObject(forKey: "pillCustomY")
+        }
+        pillPlacement = placement
+    }
+    /// Explicit, user-triggered microphone level check (zero transcription, zero disk writes, auto-stops in 15 s).
+    @Published private(set) var isTestingMicrophone = false
+    @Published private(set) var micTestLevel: Float = 0
+    @Published private(set) var micTestMessage = ""
+    private var micTestTask: Task<Void, Never>?
+    private var promptedAccessibilityOnce = false
     /// Selected 0-based input channel for multichannel audio interfaces (default 0 = Channel 1).
     @Published var microphoneChannel: Int { didSet {
         guard !previewMode else { return }
@@ -433,13 +464,19 @@ final class AppModel: ObservableObject {
         dictationShortcut = .restored(from: UserDefaults.standard.data(forKey: "dictationShortcut"), legacyAlternate: UserDefaults.standard.bool(forKey: "alternateShortcut"))
         microphoneUID = UserDefaults.standard.string(forKey: "microphoneUID") ?? ""
         microphoneChannel = max(0, UserDefaults.standard.integer(forKey: "microphoneChannel"))
+        pillPlacement = PillPlacement(rawValue: UserDefaults.standard.string(forKey: "pillPlacement") ?? "top") ?? .top
+        if let x = UserDefaults.standard.object(forKey: "pillCustomX") as? Double,
+           let y = UserDefaults.standard.object(forKey: "pillCustomY") as? Double {
+            pillCustomFraction = CGPoint(x: x, y: y)
+        }
         setupComplete = UserDefaults.standard.bool(forKey: "setupComplete")
         let storedRetention = HistoryRetention.restored(from: UserDefaults.standard.string(forKey: "historyRetention"))
         historyRetention = storedRetention
         historyNeedsReconfirmation = HistoryPolicy.needsReconfirmation(stored: storedRetention,
             confirmed: UserDefaults.standard.bool(forKey: "historyChoiceConfirmed"))
         automaticUpdateChecks = UserDefaults.standard.object(forKey: "automaticUpdateChecks") as? Bool
-        showsPersonalDictionary = dictionaryFixture || UserDefaults.standard.bool(forKey: "showPersonalDictionary")
+        // Personal Dictionary is now shipped on by default; preview fixtures still control it explicitly.
+        showsPersonalDictionary = dictionaryFixture || (!preview && (UserDefaults.standard.object(forKey: "showPersonalDictionary") as? Bool ?? true))
         showsMeetingsSpace = !dictionaryFixture && UserDefaults.standard.bool(forKey: "showMeetingsSpace")
         meetingRetention = .restored(from: UserDefaults.standard.string(forKey: "meetingRetention"))
         meetingBackups = Self.storedMeetingBackups(UserDefaults.standard.object(forKey: "meetingBackups"))
@@ -635,10 +672,59 @@ final class AppModel: ObservableObject {
         } else { openSystemSettings("Privacy_Microphone") }
     }
     func requestAccessibility() {
-        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-        _ = AXIsProcessTrustedWithOptions(options)
+        if !promptedAccessibilityOnce {
+            promptedAccessibilityOnce = true
+            let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+            _ = AXIsProcessTrustedWithOptions(options)
+            refreshPermissions()
+        } else {
+            refreshPermissions()
+            if !accessibilityAllowed { openSystemSettings("Privacy_Accessibility") }
+        }
+    }
+    func toggleMicrophoneTest() {
+        if isTestingMicrophone { stopMicrophoneTest() } else { startMicrophoneTest() }
+    }
+    /// Starts an explicit, short in-memory input level test for the selected microphone and channel.
+    /// Never transcribes or writes audio to disk, and automatically stops after 15 seconds.
+    func startMicrophoneTest() {
+        guard !previewMode, !isTestingMicrophone, phase == .ready, !workerBusy, !isRecordingNote, !meetings.isOpen else { return }
         refreshPermissions()
-        if !accessibilityAllowed { openSystemSettings("Privacy_Accessibility") }
+        guard microphoneAllowed else {
+            micTestMessage = "Allow Microphone access first to test your input."
+            announce(micTestMessage); return
+        }
+        guard selectedInputAvailable else {
+            micTestMessage = "Your selected microphone is unavailable."
+            announce(micTestMessage); return
+        }
+        micTestMessage = ""
+        do {
+            let ring = try capture.start(deviceUID: microphoneUID, channelIndex: microphoneChannel, limits: .dictation)
+            isTestingMicrophone = true; micTestLevel = 0
+            announce("Microphone test started. Speak to check your level.")
+            let started = ContinuousClock.now
+            micTestTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(50))
+                    guard let self, self.isTestingMicrophone else { return }
+                    self.micTestLevel = min(1, ring.level * 7)
+                    if ContinuousClock.now >= started.advanced(by: .seconds(15)) {
+                        self.stopMicrophoneTest(); return
+                    }
+                }
+            }
+        } catch {
+            capture.stop(reusingStoppedEngine: false)
+            micTestMessage = "Couldn’t start the selected microphone. Check your input and try again."
+            announce(micTestMessage)
+        }
+    }
+    func stopMicrophoneTest() {
+        guard isTestingMicrophone || micTestTask != nil else { return }
+        micTestTask?.cancel(); micTestTask = nil
+        isTestingMicrophone = false; micTestLevel = 0
+        if phase == .ready && !isRecordingNote && !meetings.isOpen { capture.stop() }
     }
     /// Privacy & Security, where macOS lists System Audio Recording; Within can't read that permission.
     func openPrivacySettings() { if !previewMode { openSystemSettings("Privacy") } }
@@ -739,6 +825,7 @@ final class AppModel: ObservableObject {
         start(practice: startsInPractice)
     }
     func start(practice: Bool, fromShortcut: Bool = false, fromTap: Bool = false, eventUptime: TimeInterval? = nil) {
+        stopMicrophoneTest()
         guard !editingShortcut, !insertingLast else { return }
         guard !isRecordingNote else { refuseDictationDuringNote(); return }
         guard !meetings.isOpen else { refuseDictationDuringMeeting(); return }
@@ -2064,7 +2151,7 @@ final class AppModel: ObservableObject {
     func deleteDictionaryFiles() {
         if !previewMode, let dictionaryStore {
             do { try dictionaryStore.removeAll() }
-            catch { reloadDictionary(after: "Your dictionary couldn’t be deleted. Nothing was changed."); return }
+            catch { reloadDictionary(after: "Some dictionary files couldn’t be deleted. Show in Finder to check.", keepFailureWhenSetAsideRemains: true); return }
         }
         replaceDictionary(with: .missing); dictionaryHasSetAside = false; dictionaryMessage = ""
         announce("Dictionary cleared")
@@ -2109,10 +2196,11 @@ final class AppModel: ObservableObject {
         replaceDictionary(with: dictionaryStore.load())
         dictionaryHasSetAside = !dictionaryStore.setAsideFiles().isEmpty
     }
-    /// After a failed delete or rename, shows what is on disk now, and the failure while the file is still there.
-    private func reloadDictionary(after failure: String) {
+    /// After a failed delete or rename, shows what is on disk now, and the failure while any file is still there.
+    private func reloadDictionary(after failure: String, keepFailureWhenSetAsideRemains: Bool = false) {
         loadDictionary()
-        dictionaryMessage = dictionaryState == .missing ? "" : failure
+        let stillHasFiles = dictionaryState != .missing || (keepFailureWhenSetAsideRemains && dictionaryHasSetAside)
+        dictionaryMessage = stillHasFiles ? failure : ""
         if !dictionaryMessage.isEmpty { announce(dictionaryMessage) }
     }
     private func replaceDictionary(with loaded: DictionaryStore.Loaded) {
@@ -2928,6 +3016,7 @@ final class AppModel: ObservableObject {
     /// Records into one note. Text is committed when recording stops for any reason,
     /// and a disk checkpoint including confirmed live text is written every ten seconds.
     func startNoteRecording(_ noteID: UUID) {
+        stopMicrophoneTest()
         guard !editingShortcut, !insertingLast, !isRecordingNote, notes.contains(where: { $0.id == noteID }) else { return }
         guard !meetings.isOpen else { notesMessage = Self.meetingNoteRefusal; announce(notesMessage); return }
         clearPillOutcome()
@@ -3397,6 +3486,7 @@ final class AppModel: ObservableObject {
         announceBoundaryPause()
     }
     func cancelForBoundary(_ reason: MeetingStretchEnd = .lockOrSleep) {
+        stopMicrophoneTest()
         // An open question on Home (Discard…) closes, as it did when review was only its own page.
         boundaryCount &+= 1
         clearLastDictationChange(); lastInsertion = nil; heldMessage = ""
@@ -3791,6 +3881,7 @@ final class AppModel: ObservableObject {
                    MeetingSegment(source: .you, offset: 20, text: "Happy to be here.")],
         stretches: [MeetingStretch(start: 0, sources: [.you, .others])])
     func shutdown() {
+        stopMicrophoneTest()
         unlockWarmup?.cancel(); unlockWarmup = nil
         memoryWarningUnloadTask?.cancel(); memoryWarningUnloadTask = nil
         trailingStopTask?.cancel(); trailingStopTask = nil

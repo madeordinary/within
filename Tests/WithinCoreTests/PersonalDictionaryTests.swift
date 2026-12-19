@@ -789,6 +789,17 @@ final class PersonalDictionaryTests: XCTestCase {
         guard case .loaded(let dictionary) = PersonalDictionary.decode(Data(json.utf8)) else { return XCTFail("not loaded") }
         XCTAssertEqual(dictionary.entries.map(\.writeAs), ["Jira"])
     }
+
+    func testCommonContractionsAreNotMangledAsPossessives() {
+        let matcher = DictionaryMatcher(PersonalDictionary(entries: [
+            entry("IT", "it"),
+            entry("LET", "let"),
+            entry("Anthropic", "anthropic"),
+        ]))
+        XCTAssertEqual(matcher.apply(to: "It's working and let's test Anthropic's model.").text,
+                       "It's working and let's test Anthropic's model.")
+        XCTAssertEqual(matcher.apply(to: "Call it support now.").text, "Call IT support now.")
+    }
 }
 
 /// A fixed-seed generator so property inputs are the same on every run.

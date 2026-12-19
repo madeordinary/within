@@ -11,6 +11,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private let navigation = AppNavigation()
     private var deferredRecovery = false
     private var pill: NSPanel?
+    private var placingPill = false
+    private var pillMoveObserver: NSObjectProtocol?
     private var reminderPanel: ReminderPanel?
     private var startSheet: NSWindow?
     private var capsule: RecordingPanel?
@@ -139,8 +141,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         refreshMeetingCapsule()
     }
     func applicationDidResignActive(_ notification: Notification) { if model != nil { refreshMeetingCapsule() } }
-    /// A display added, removed or rearranged, or the menu bar or Dock changed: the capsule and reminder go back top-right.
-    func applicationDidChangeScreenParameters(_ notification: Notification) { if model != nil { placeMeetingPanels() } }
+    /// A display added, removed or rearranged, or the menu bar or Dock changed: reposition floating panels.
+    func applicationDidChangeScreenParameters(_ notification: Notification) {
+        guard model != nil else { return }
+        placeMeetingPanels()
+        if Self.showsPill(model) { placeRecordingPill() }
+    }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let model else { return .terminateNow }
@@ -484,7 +490,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         return true
     }
     private func showHelpWindow() { navigate(to: .help) }
-    private func showSetupWindow() { navigate(to: .setup) }
+    private func showSetupWindow() {
+        if model.setupComplete { navigation.setupStep = 0 }
+        navigate(to: .setup)
+    }
     private func showPracticeWindow() { navigate(to: .home, practice: true) }
 
     /// A sheet on the window, or an alert, holds navigation, so pending words wait for it instead of hiding behind it.
@@ -589,8 +598,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let panel = RecordingPanel(contentRect: NSRect(x: 0, y: 0, width: PillView.width, height: PillView.height), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.level = .floating; panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]; panel.hidesOnDeactivate = false
+        panel.isMovableByWindowBackground = true
         panel.contentView = NSHostingView(rootView: PillView(model: model))
+        pillMoveObserver = NotificationCenter.default.addObserver(forName: NSWindow.didMoveNotification, object: panel, queue: .main) { [weak self, weak panel] _ in
+            MainActor.assumeIsolated {
+                guard let self, let panel, !self.placingPill, panel.isVisible,
+                      let screen = panel.screen ?? Self.activeScreen() else { return }
+                self.model.rememberPillPosition(panel.frame.origin, in: screen.visibleFrame)
+            }
+        }
         pill = panel
+    }
+
+    /// Screen containing the mouse cursor (usually where the user is working), falling back to `NSScreen.main`.
+    private static func activeScreen() -> NSScreen? {
+        let pointer = NSEvent.mouseLocation
+        return NSScreen.screens.first(where: { NSMouseInRect(pointer, $0.frame, false) }) ?? NSScreen.main ?? NSScreen.screens.first
+    }
+
+    private func placeRecordingPill() {
+        guard let pill, let frame = Self.activeScreen()?.visibleFrame else { return }
+        let origin: NSPoint
+        switch model.pillPlacement {
+        case .top:
+            origin = NSPoint(x: frame.midX - PillView.width / 2, y: frame.maxY - PillView.height - 14)
+        case .bottom:
+            origin = NSPoint(x: frame.midX - PillView.width / 2, y: frame.minY + 28)
+        case .custom:
+            if let fraction = model.pillCustomFraction {
+                let x = frame.minX + fraction.x * max(0, frame.width - PillView.width)
+                let y = frame.minY + fraction.y * max(0, frame.height - PillView.height)
+                origin = NSPoint(x: min(max(frame.minX + 8, x), frame.maxX - PillView.width - 8),
+                                 y: min(max(frame.minY + 8, y), frame.maxY - PillView.height - 8))
+            } else {
+                origin = NSPoint(x: frame.midX - PillView.width / 2, y: frame.maxY - PillView.height - 14)
+            }
+        }
+        placingPill = true
+        pill.setFrameOrigin(origin)
+        placingPill = false
     }
 
     private func refreshStatus() {
@@ -599,7 +645,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         statusItem?.button?.toolTip = look.toolTip
         refreshStatusMenu()
         if Self.showsPill(model) {
-            if let frame = NSScreen.main?.visibleFrame { pill?.setFrameOrigin(NSPoint(x: frame.midX - PillView.width / 2, y: frame.minY + 28)) }
+            placeRecordingPill()
             pill?.orderFrontRegardless()
         } else { pill?.orderOut(nil) }
         refreshMeetingCapsule()

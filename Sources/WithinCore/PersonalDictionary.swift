@@ -345,13 +345,20 @@ enum DictionaryTokenizer {
         return spans
     }
 
+    /// Common English contractions ending in "'s" ("is"/"us") rather than possessives, so entries like
+    /// "it" → "IT" or "let" → "LET" never mangle "it's" or "let's".
+    static let contractionStems: Set<String> = ["it", "that", "what", "there", "here", "where", "who", "he", "she", "let", "how", "when", "why"]
+
     private static func span(_ scalars: String.UnicodeScalarView, _ range: Range<String.Index>, isWord: Bool) -> DictionarySpan {
         if isWord {
             let last = scalars.index(before: range.upperBound)
             var stemEnd: String.Index?
             if last > range.lowerBound, scalars[last] == "s" || scalars[last] == "S" {
                 let apostrophe = scalars.index(before: last)
-                if apostrophe > range.lowerBound, isApostrophe(scalars[apostrophe]) { stemEnd = apostrophe }
+                if apostrophe > range.lowerBound, isApostrophe(scalars[apostrophe]) {
+                    let stem = key(Substring(scalars[range.lowerBound..<apostrophe]))
+                    if !contractionStems.contains(stem) { stemEnd = apostrophe }
+                }
             }
             return DictionarySpan(range: range, isWord: true, kind: .other, stemEnd: stemEnd)
         }

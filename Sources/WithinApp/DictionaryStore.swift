@@ -33,6 +33,7 @@ struct DictionaryStore {
         var current = dictionary
         current.version = PersonalDictionary.currentVersion
         let data = try JSONEncoder().encode(current)
+        guard data.count <= PersonalDictionary.maximumFileSize else { throw CocoaError(.fileWriteOutOfSpace) }
         let staging = directory.appendingPathComponent(".personal-dictionary-\(UUID().uuidString).tmp")
         guard manager.createFile(atPath: staging.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
             throw CocoaError(.fileWriteUnknown)

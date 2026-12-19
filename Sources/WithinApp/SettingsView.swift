@@ -37,12 +37,30 @@ struct MicrophoneControls: View {
                     }
                 }
             }
+            if model.microphoneAllowed && model.selectedInputAvailable {
+                HStack(spacing: 10) {
+                    Button(model.isTestingMicrophone ? "Stop test" : "Test microphone", action: model.toggleMicrophoneTest)
+                        .quietAction()
+                        .disabled(!model.isTestingMicrophone && (model.workerBusy || model.phase != .ready || model.isRecordingNote || model.meetings.isOpen))
+                    if model.isTestingMicrophone {
+                        LevelBars(levels: LevelBars.seed(Double(model.micTestLevel)), color: Palette.accent)
+                            .accessibilityElement().accessibilityLabel("Test microphone level")
+                            .accessibilityValue("\(Int(model.micTestLevel * 100)) percent")
+                        Text("Speak to check level · not recorded or saved")
+                            .font(.system(size: 11)).foregroundStyle(Palette.secondary)
+                    }
+                }
+            }
+            if !model.micTestMessage.isEmpty {
+                Text(model.micTestMessage).font(.system(size: 11)).foregroundStyle(Palette.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if !model.selectedInputAvailable {
                 Label(model.devices.isEmpty ? "No microphone found. Connect one, then refresh." : "This microphone is disconnected. Choose another or reconnect it.", systemImage: "exclamationmark.triangle")
                     .font(.system(size: 12)).foregroundStyle(Palette.warning)
                     .fixedSize(horizontal: false, vertical: true)
             }
-        }.onAppear { model.refreshPermissions() }
+        }.onAppear { model.refreshPermissions() }.onDisappear { model.stopMicrophoneTest() }
     }
 }
 
@@ -380,6 +398,21 @@ struct SettingsView: View {
                     Divider()
                     row("Play start and stop sounds") {
                         Toggle("Play start and stop sounds", isOn: $model.soundsEnabled).labelsHidden().toggleStyle(.switch)
+                    }
+                    Divider()
+                    row("Recording pill position", detail: "You can also drag the pill anywhere on screen while it’s visible.") {
+                        HStack(spacing: 8) {
+                            Picker("Recording pill position", selection: Binding(
+                                get: { model.pillPlacement == .bottom ? AppModel.PillPlacement.bottom : .top },
+                                set: { model.resetPillPosition(to: $0) }
+                            )) {
+                                Text("Top").tag(AppModel.PillPlacement.top)
+                                Text("Bottom").tag(AppModel.PillPlacement.bottom)
+                            }.pickerStyle(.segmented).labelsHidden().frame(width: 140)
+                            if model.pillPlacement == .custom {
+                                Button("Reset") { model.resetPillPosition(to: .top) }.quietAction()
+                            }
+                        }
                     }
                     Divider()
                     row("Clean up my words", detail: "Removes um and uh, stuttered words, and words you clearly take back, like “2, actually 3” or a sentence followed by “scratch that.” It only deletes, never rewrites, and runs on this Mac by fixed rules; when a correction isn’t clear, your words stay as said. The original stays available: Copy original transcription after inserting, for 5 minutes, or Use original transcription on the review page and in Practice.") {

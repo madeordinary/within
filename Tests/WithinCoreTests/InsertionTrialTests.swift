@@ -346,4 +346,15 @@ final class InsertionTrialTests: XCTestCase {
         XCTAssertEqual(PasteReadWait.restoreAt(pressed: pressed, readBeforePress: false, readAfterPress: pressed.advanced(by: .seconds(3))),
                        pressed.advanced(by: .seconds(2)))
     }
+
+    func testOpeningDelimitersAndPrefixesDoNotAddLeadingSpace() {
+        let afterParen = FieldSnapshot(characters: 1, selectionLocation: 1, selectionLength: 0)
+        let parenMemory = InsertionMemory(inserted: "(", after: afterParen)
+        XCTAssertEqual(InsertionSpacing.prefix(for: "hello", after: parenMemory, now: afterParen), "")
+        let slashMemory = InsertionMemory(inserted: "/", after: afterParen)
+        XCTAssertEqual(InsertionSpacing.prefix(for: "users", after: slashMemory, now: afterParen), "")
+        let afterWord = FieldSnapshot(characters: 6, selectionLocation: 6, selectionLength: 0)
+        let wordMemory = InsertionMemory(inserted: "Hello.", after: afterWord)
+        XCTAssertEqual(InsertionSpacing.prefix(for: "World", after: wordMemory, now: afterWord), " ")
+    }
 }

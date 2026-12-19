@@ -30,6 +30,16 @@ While recording, text appears as the local model processes it. Confirmed words a
 
 Each note is one file in `~/Library/Application Support/Within/Notes/`, readable only by your macOS account (folder 0700, files 0600) and replaced atomically. Unlike dictation history, notes are deliberate documents and **are included in Time Machine backups**. Nothing is synced or uploaded. Deleting a note removes its file; on APFS and SSD storage that is not a secure erase, and existing backups keep earlier copies until they expire.
 
+## Personal dictionary
+
+Settings → Dictionary lets you teach Within preferred spellings for names, acronyms, and technical terms. Entries are applied locally on this Mac after transcription (with the original transcription kept available for recovery and Home's 5-minute Latest card). Nothing is uploaded, and Within never reads edits you make in other apps to learn words automatically.
+
+Your dictionary is saved in `~/Library/Application Support/Within/Dictionary.noindex/personal-dictionary.json`, readable only by your macOS account (folder 0700, file 0600) and replaced atomically. Like notes, it is a deliberate user setting and **is included in Time Machine backups**.
+
+## Microphone test
+
+Setup and Settings → Audio include an explicit **Test microphone** button so you can verify your microphone and channel before dictating. Nothing listens until you click it; it measures only the in-memory input level (no transcription, no audio saved to disk), and stops automatically after 15 seconds or when you leave the view.
+
 ## Meetings (developer preview, hidden)
 
 Meeting notes are a developer preview behind a hidden setting, not a released feature. With the setting off, which is the default, Within shows no Meetings space, no Settings → Meetings section, no meeting menu items, no meeting reminders and no meeting indicator, and nothing can start meeting notes. With it on, the Meetings space can start them, and so can opt-in reminders for Zoom calls, as described below. Nothing in this build watches for a call to end in order to pause or finish meeting notes: when Zoom stops using the microphone, the only effect is that a reminder still showing for that call goes away.

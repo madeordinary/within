@@ -447,6 +447,10 @@ struct LatestDictationCard: View {
             HStack(alignment: .center, spacing: 12) {
                 Button("Copy", action: { model.copyRecentDictation() }).quietAction().accessibilityLabel("Copy last dictation")
                     .accessibilityFocused($copyVoiceOverFocused)
+                if model.showsPersonalDictionary {
+                    Button("Fix a word…", action: model.openDictionarySettings).quietAction()
+                        .help("Teach Within how to spell a word in Settings → Dictionary")
+                }
                 Text(model.insertLastShortcutActive ? "To insert it again, click into a text field and press ⌃⌘V."
                      : "To insert it again, click into a text field, then choose Insert Last Dictation in the menu bar.")
                     .font(.system(size: 11)).foregroundStyle(Palette.secondary).fixedSize(horizontal: false, vertical: true)
@@ -676,7 +680,7 @@ struct SetupView: View {
     }
     private var canContinue: Bool {
         if step == 1 { return model.microphoneAllowed && model.selectedInputAvailable }
-        if step == 2 { return model.modelVerified && !model.modelBusy }
+        // Step 2 (Local speech) never blocks continuing so users can finish setup while the model downloads.
         return true
     }
     var body: some View {
@@ -718,6 +722,10 @@ struct SetupView: View {
                     } else if step == 2 {
                         heading(model.modelVerified ? "Local speech is ready." : "Keep transcription local.", detail: model.modelVerified ? "Your speech model is installed. You can dictate without an internet connection." : "Download the speech model once. Your recordings and transcripts aren’t sent to a transcription service.")
                         ModelPanel(model: model, allowRemoval: !model.modelVerified).withinSurface()
+                        if model.modelDownloading {
+                            Label("You can continue setup while the model finishes downloading.", systemImage: "arrow.down.circle")
+                                .font(.system(size: 12)).foregroundStyle(Palette.secondary)
+                        }
                     } else if step == 3 {
                         heading("Make the shortcut yours.", detail: "Choose a key and how it behaves. Then try a few words on Home.")
                         ActivationControls(model: model).withinSurface()
@@ -735,7 +743,19 @@ struct SetupView: View {
                                 .font(.system(size: 12)).foregroundStyle(Palette.secondary)
                         }
                     } else {
-                        heading("Two last choices.", detail: "You can change both any time in Settings.")
+                        heading("Three last choices.", detail: "You can change any of these later in Settings.")
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("Paste when Within can’t type directly").font(.system(size: 13, weight: .semibold))
+                                    Text("Within types directly into standard Mac apps and Claude. With this on, Chrome, Slack, VS Code, ChatGPT, and other web apps get a brief paste instead, and Within puts back what you had copied (kept off Universal Clipboard). Turn it off to review words instead.")
+                                        .font(.system(size: 12)).foregroundStyle(Palette.secondary).fixedSize(horizontal: false, vertical: true)
+                                }
+                                Spacer(minLength: 12)
+                                Toggle("Paste when Within can’t type directly", isOn: $model.compatibilityPaste)
+                                    .labelsHidden().toggleStyle(.switch)
+                            }
+                        }.withinSurface()
                         VStack(alignment: .leading, spacing: 12) {
                             Text("Keep a history of your dictations?").font(.system(size: 13, weight: .semibold))
                             Text("Find and copy past dictations later. History stays on this Mac, is left out of Time Machine backups and is never uploaded.")
