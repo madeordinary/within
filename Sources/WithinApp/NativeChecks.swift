@@ -1557,8 +1557,12 @@ func nativeChecks(to output: URL) throws {
         cancelledStarts.append(start == nil ? nil : finished { await start!.value })
     }
     let cancelledMatches = cancelledStarts == [false, false] as [Bool?] && cancelledWindows == 0
-    let cancelledStatesFinished = [lockedWhileFinishing, quitWhileFinishing].allSatisfy {
-        $0.meetings.previewRequests == [.finish] && $0.meetings.phase == .finished && $0.meetingReminder == nil
+    var cancelledStatesFinished = true
+    for model in [lockedWhileFinishing, quitWhileFinishing] {
+        let requestsOK = model.meetings.previewRequests == [.finish]
+        let phaseOK = model.meetings.phase == .finished
+        let reminderOK = model.meetingReminder == nil
+        cancelledStatesFinished = cancelledStatesFinished && requestsOK && phaseOK && reminderOK
     }
     let meetingReminderStartCancelledByBoundaryOrQuitPassed = cancelledMatches && cancelledStatesFinished
     // Notes that can't start once the reminder has closed: Within comes forward on New meeting, which says why. Not after a
