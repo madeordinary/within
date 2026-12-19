@@ -4,6 +4,7 @@ import AVFoundation
 import FluidAudio
 import WithinCore
 
+#if DEBUG
 func benchmark() async {
     guard CommandLine.arguments.count == 5 else { print("Usage: Within --benchmark model-directory synthetic-audio output-json"); exit(2) }
     do {
@@ -84,16 +85,16 @@ if CommandLine.arguments.contains("--speech-safety-check") {
 } else if CommandLine.arguments.contains("--benchmark") || CommandLine.arguments.contains("--crash-fixture") {
     Task { await benchmark() }
     dispatchMain()
-} else if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--native-checks" {
-    MainActor.assumeIsolated {
-        do { try nativeChecks(to: URL(fileURLWithPath: CommandLine.arguments[2])); print("Synthetic named-pasteboard checks passed.") }
-        catch { print("Native fixture checks failed."); exit(1) }
-    }
 } else if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--render-previews" {
     MainActor.assumeIsolated {
         _ = NSApplication.shared
         do { try renderPreviews(to: URL(fileURLWithPath: CommandLine.arguments[2])); print("Rendered synthetic app states. No microphone or downloads.") }
         catch { print("Preview rendering failed."); exit(1) }
+    }
+} else if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--native-checks" {
+    MainActor.assumeIsolated {
+        do { try nativeChecks(to: URL(fileURLWithPath: CommandLine.arguments[2])); print("Synthetic named-pasteboard checks passed.") }
+        catch { print("Native fixture checks failed."); exit(1) }
     }
 } else if CommandLine.arguments.dropFirst().contains(where: { $0.hasPrefix("--") }) {
     print("Unknown developer command."); exit(2)
@@ -105,3 +106,21 @@ if CommandLine.arguments.contains("--speech-safety-check") {
         app.run()
     }
 }
+#else
+// Release builds expose only synthetic `--native-checks` (no microphone, accessibility, or system-audio probes).
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--native-checks" {
+    MainActor.assumeIsolated {
+        do { try nativeChecks(to: URL(fileURLWithPath: CommandLine.arguments[2])); print("Synthetic named-pasteboard checks passed.") }
+        catch { print("Native fixture checks failed."); exit(1) }
+    }
+} else if CommandLine.arguments.dropFirst().contains(where: { $0.hasPrefix("--") }) {
+    print("Unknown option."); exit(2)
+} else {
+    MainActor.assumeIsolated {
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        app.run()
+    }
+}
+#endif

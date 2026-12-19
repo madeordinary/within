@@ -75,8 +75,10 @@ struct NotesView: View {
 
 struct NoteEditor: View {
     @ObservedObject var model: AppModel
+    @ObservedObject var meter: RecordingMeter
     let note: Note
     @State private var confirmingDelete = false
+    init(model: AppModel, note: Note) { self.model = model; self.meter = model.meter; self.note = note }
     private var recordingThis: Bool { model.recordingNoteID == note.id }
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -115,8 +117,8 @@ struct NoteEditor: View {
                         .onChange(of: model.liveVolatile) { _, _ in proxy.scrollTo("tail", anchor: .bottom) }
                 }.accessibilityElement(children: .combine).accessibilityLabel("Live transcript")
                 HStack(spacing: 12) {
-                    LevelBars(levels: LevelBars.seed(Double(model.level)), color: Palette.accent).accessibilityHidden(true)
-                    Text(model.phase == .transcribing ? "Saving…" : String(format: "Recording · %d:%02d", Int(model.elapsed) / 60, Int(model.elapsed) % 60))
+                    LevelBars(levels: LevelBars.seed(Double(meter.level)), color: Palette.accent).accessibilityHidden(true)
+                    Text(model.phase == .transcribing ? "Saving…" : String(format: "Recording · %d:%02d", Int(meter.elapsed) / 60, Int(meter.elapsed) % 60))
                         .font(.system(size: 12, weight: .medium).monospacedDigit())
                     Spacer()
                     Button("Stop") { model.stop() }.primaryAction().disabled(model.phase != .recording && model.phase != .preparing)

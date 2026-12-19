@@ -5,8 +5,18 @@ import Carbon
 import ServiceManagement
 import WithinCore
 
+/// Isolated high-frequency (20 Hz) audio level and elapsed-time publisher so metering never forces
+/// the entire main window (Home, History, Notes, Settings) to re-evaluate on every audio tick.
+@MainActor
+final class RecordingMeter: ObservableObject {
+    @Published var level: Float = 0
+    @Published var elapsed: Double = 0
+    @Published var micTestLevel: Float = 0
+}
+
 @MainActor
 final class AppModel: ObservableObject {
+    let meter = RecordingMeter()
     @Published private(set) var session = SessionState()
     @Published private(set) var modelInstalled = false
     @Published private(set) var modelVerified = false
@@ -16,8 +26,14 @@ final class AppModel: ObservableObject {
     @Published private(set) var modelMessage = "Checking local model…"
     @Published private(set) var message = ""
     @Published private(set) var audioFlowing = false
-    @Published private(set) var level: Float = 0
-    @Published private(set) var elapsed: Double = 0
+    var level: Float {
+        get { meter.level }
+        set { meter.level = newValue }
+    }
+    var elapsed: Double {
+        get { meter.elapsed }
+        set { meter.elapsed = newValue }
+    }
     @Published private(set) var workerBusy = false
     @Published private(set) var microphoneAllowed = false
     @Published private(set) var accessibilityAllowed = false
@@ -92,7 +108,10 @@ final class AppModel: ObservableObject {
     }
     /// Explicit, user-triggered microphone level check (zero transcription, zero disk writes, auto-stops in 15 s).
     @Published private(set) var isTestingMicrophone = false
-    @Published private(set) var micTestLevel: Float = 0
+    var micTestLevel: Float {
+        get { meter.micTestLevel }
+        set { meter.micTestLevel = newValue }
+    }
     @Published private(set) var micTestMessage = ""
     private var micTestTask: Task<Void, Never>?
     private var promptedAccessibilityOnce = false

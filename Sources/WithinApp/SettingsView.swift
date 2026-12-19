@@ -4,6 +4,8 @@ import WithinCore
 
 struct MicrophoneControls: View {
     @ObservedObject var model: AppModel
+    @ObservedObject var meter: RecordingMeter
+    init(model: AppModel) { self.model = model; self.meter = model.meter }
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
@@ -43,9 +45,9 @@ struct MicrophoneControls: View {
                         .quietAction()
                         .disabled(!model.isTestingMicrophone && (model.workerBusy || model.phase != .ready || model.isRecordingNote || model.meetings.isOpen))
                     if model.isTestingMicrophone {
-                        LevelBars(levels: LevelBars.seed(Double(model.micTestLevel)), color: Palette.accent)
+                        LevelBars(levels: LevelBars.seed(Double(meter.micTestLevel)), color: Palette.accent)
                             .accessibilityElement().accessibilityLabel("Test microphone level")
-                            .accessibilityValue("\(Int(model.micTestLevel * 100)) percent")
+                            .accessibilityValue("\(Int(meter.micTestLevel * 100)) percent")
                         Text("Speak to check level · not recorded or saved")
                             .font(.system(size: 11)).foregroundStyle(Palette.secondary)
                     }

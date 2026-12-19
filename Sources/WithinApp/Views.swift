@@ -564,12 +564,17 @@ struct DictionaryPairsText: View {
 
 struct SessionStatusView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject var meter: RecordingMeter
     /// Changing it moves VoiceOver to the status message after a control removed itself.
     var focusRequest = 0
     /// The meeting's own screen; the only control while a meeting is open.
     var showMeeting: (() -> Void)?
     /// Home shows waiting words in their own section, so its status line doesn't repeat a Review button.
     var reviewOnPage = false
+    init(model: AppModel, focusRequest: Int = 0, showMeeting: (() -> Void)? = nil, reviewOnPage: Bool = false) {
+        self.model = model; self.meter = model.meter
+        self.focusRequest = focusRequest; self.showMeeting = showMeeting; self.reviewOnPage = reviewOnPage
+    }
     @AccessibilityFocusState private var messageFocused: Bool
     /// Dictation's Stop and Cancel would end a meeting's session, so a meeting gets its own status and none of them.
     static func showsDictationControls(_ model: AppModel) -> Bool { model.activeCapture != .meeting }
@@ -603,7 +608,7 @@ struct SessionStatusView: View {
                 Image(systemName: model.phase == .recording ? "mic.fill" : model.phase == .recovery ? "text.bubble" : "mic.slash")
                     .font(.system(size: 11, weight: .medium)).foregroundStyle(model.phase == .recording ? Palette.accent : Palette.secondary)
                     .accessibilityHidden(true)
-                Text(model.phase == .recording ? (model.audioFlowing ? "Microphone on · \(Int(model.elapsed))s" : "Starting microphone…") : "Microphone off")
+                Text(model.phase == .recording ? (model.audioFlowing ? "Microphone on · \(Int(meter.elapsed))s" : "Starting microphone…") : "Microphone off")
                     .font(.system(size: 12, weight: .semibold))
                 let detail = Self.statusDetail(model.message, microphoneOffShown: model.phase != .recording)
                 if !detail.isEmpty {
@@ -1061,7 +1066,9 @@ struct PillView: View {
     static let width: CGFloat = 340
     static let height: CGFloat = 52
     @ObservedObject var model: AppModel
+    @ObservedObject var meter: RecordingMeter
     @State private var levels: [CGFloat] = []
+    init(model: AppModel) { self.model = model; self.meter = model.meter }
     private let ink = Palette.pillInk
     private let go = Palette.pillAccent
     private let caution = Palette.pillCaution
@@ -1127,9 +1134,9 @@ struct PillView: View {
     private var recordingBody: some View {
         HStack(spacing: 12) {
             if model.phase == .recording && model.audioFlowing {
-                LevelBars(levels: levels.isEmpty ? LevelBars.seed(Double(model.level)) : levels, color: model.typingHint == nil ? go : caution)
+                LevelBars(levels: levels.isEmpty ? LevelBars.seed(Double(meter.level)) : levels, color: model.typingHint == nil ? go : caution)
                     .accessibilityElement().accessibilityLabel("Microphone level")
-                    .accessibilityValue("\(Int(model.level * 100)) percent")
+                    .accessibilityValue("\(Int(meter.level * 100)) percent")
             } else {
                 ProgressView().controlSize(.small).tint(.white).frame(width: 60)
             }
@@ -1137,7 +1144,7 @@ struct PillView: View {
                 .help(model.phase == .recording && model.typingHint != nil ? AppModel.typingHintSpoken : "")
             Spacer(minLength: 4)
             if model.phase == .recording && model.audioFlowing {
-                Text(String(format: "%d:%02d", Int(model.elapsed) / 60, Int(model.elapsed) % 60))
+                Text(String(format: "%d:%02d", Int(meter.elapsed) / 60, Int(meter.elapsed) % 60))
                     .font(.system(size: 13, weight: .medium).monospacedDigit()).foregroundStyle(.white.opacity(0.6))
                     .lineLimit(1).fixedSize()
             }
@@ -1161,9 +1168,9 @@ struct PillView: View {
             .onChange(of: model.audioFlowing) { _, flowing in
                 if !flowing { levels = [] }
             }
-            .onChange(of: model.elapsed) { _, _ in
+            .onChange(of: meter.elapsed) { _, _ in
                 guard model.phase == .recording && model.audioFlowing else { return }
-                levels = Array((levels.isEmpty ? LevelBars.seed(0) : levels).dropFirst()) + [CGFloat(model.level)]
+                levels = Array((levels.isEmpty ? LevelBars.seed(0) : levels).dropFirst()) + [CGFloat(meter.level)]
             }
     }
 }
