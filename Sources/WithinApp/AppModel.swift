@@ -63,7 +63,18 @@ final class AppModel: ObservableObject {
         guard !previewMode else { return }
         if microphoneUID != oldValue { capture.preventReuse() }
         UserDefaults.standard.set(microphoneUID, forKey: "microphoneUID")
+        if microphoneChannel >= activeInputChannelCount { microphoneChannel = 0 }
     } }
+    /// Selected 0-based input channel for multichannel audio interfaces (default 0 = Channel 1).
+    @Published var microphoneChannel: Int { didSet {
+        guard !previewMode else { return }
+        if microphoneChannel != oldValue { capture.preventReuse() }
+        UserDefaults.standard.set(microphoneChannel, forKey: "microphoneChannel")
+    } }
+    /// True during recording when audio is flowing but has remained near silence for >3 seconds.
+    @Published private(set) var inputVeryQuiet = false
+    /// Resolved current system-default input device (real name, channels, Bluetooth status).
+    @Published private(set) var defaultInputDevice: MicrophoneDevice?
     @Published private(set) var recoveryReason: RecoveryReason?
     @Published private(set) var recoveryDetail = ""
     @Published private(set) var returning = false
@@ -282,6 +293,8 @@ final class AppModel: ObservableObject {
     private var unloadAfterSession = false
     private var unloading = false
     private var unlockWarmup: Task<Void, Never>?
+    private var memoryWarningUnloadTask: Task<Void, Never>?
+    private var trailingStopTask: Task<Void, Never>?
     private var underMemoryPressure = false
     private var meetingsBase: URL?
     private var meetingObservers: [AnyCancellable] = []
@@ -341,6 +354,19 @@ final class AppModel: ObservableObject {
     /// and not past the limit, when the review page opens as before.
     var canHoldPendingWords: Bool { phase == .recovery && !returning && heldWords.count < Self.heldWordsLimit && readyToRecord }
     var hasWordsToReview: Bool { phase == .recovery || !heldWords.isEmpty }
+    var activeInputDevice: MicrophoneDevice? {
+        if microphoneUID.isEmpty { return defaultInputDevice ?? devices.first }
+        return devices.first(where: { $0.id == microphoneUID })
+    }
+    var activeInputChannelCount: Int { max(1, activeInputDevice?.channelCount ?? 1) }
+    var activeInputIsBluetooth: Bool { activeInputDevice?.isBluetooth == true }
+    var builtInInputDevice: MicrophoneDevice? { devices.first(where: \.isBuiltIn) }
+    func useBuiltInMicrophone() {
+        guard let builtIn = builtInInputDevice else { return }
+        microphoneUID = builtIn.id
+        microphoneChannel = 0
+        announce("Switched microphone to \(builtIn.name)")
+    }
     var selectedInputAvailable: Bool { microphoneUID.isEmpty ? !devices.isEmpty : devices.contains { $0.id == microphoneUID } }
     var selectedInputName: String {
         if microphoneUID.isEmpty { return devices.isEmpty ? "No microphone available" : "System default" }
@@ -397,7 +423,7 @@ final class AppModel: ObservableObject {
         self.manifest = manifest
         previewMode = preview
         store = ModelStore(manifest: manifest, base: base)
-        soundsEnabled = UserDefaults.standard.bool(forKey: "soundsEnabled")
+        soundsEnabled = UserDefaults.standard.object(forKey: "soundsEnabled") as? Bool ?? true
         cleanupEnabled = UserDefaults.standard.bool(forKey: "cleanupEnabled")
         muteOutputWhileDictating = UserDefaults.standard.bool(forKey: "muteOutputWhileDictating")
         // On unless the person turned it off (owner decision, Dec 11): builds 30–31 stored the key only when it was switched.
@@ -406,6 +432,7 @@ final class AppModel: ObservableObject {
         mode = ActivationMode(rawValue: UserDefaults.standard.string(forKey: "activationMode") ?? "hold") ?? .hold
         dictationShortcut = .restored(from: UserDefaults.standard.data(forKey: "dictationShortcut"), legacyAlternate: UserDefaults.standard.bool(forKey: "alternateShortcut"))
         microphoneUID = UserDefaults.standard.string(forKey: "microphoneUID") ?? ""
+        microphoneChannel = max(0, UserDefaults.standard.integer(forKey: "microphoneChannel"))
         setupComplete = UserDefaults.standard.bool(forKey: "setupComplete")
         let storedRetention = HistoryRetention.restored(from: UserDefaults.standard.string(forKey: "historyRetention"))
         historyRetention = storedRetention
@@ -585,6 +612,9 @@ final class AppModel: ObservableObject {
     private func refreshInputList() {
         let inputs = CaptureEngine.devices()
         if devices != inputs { devices = inputs }
+        let currentDefault = CaptureEngine.deviceInfo(forUID: "")
+        if defaultInputDevice != currentDefault { defaultInputDevice = currentDefault }
+        if microphoneChannel >= activeInputChannelCount { microphoneChannel = 0 }
     }
 
     private func refreshCapturePermissions(mayRegisterShortcut: Bool) {
@@ -619,22 +649,40 @@ final class AppModel: ObservableObject {
     func downloadModel() {
         guard !meetings.isOpen else { announce(Self.meetingDownloadRefusal); return }
         guard !modelBusy, !workerBusy, phase == .ready, !modelInstalled else { return }
-        modelBusy = true; modelDownloading = true; modelMessage = "Downloading model files…"; downloadProgress = 0
+        modelBusy = true; modelDownloading = true; modelMessage = "Downloading local model…"; downloadProgress = 0
+        let startedAt = ContinuousClock.now
         modelTask = Task { [weak self] in
             guard let self else { return }
             do {
-                try await store.install { [weak self] progress in
+                let proof = try await store.install { [weak self] progress in
                     Task { @MainActor in
                         guard let self, self.modelBusy, self.modelDownloading else { return }
-                        self.downloadProgress = max(self.downloadProgress, Double(progress.completedBytes) / Double(progress.totalBytes))
-                        self.modelMessage = "Downloading file \(progress.file) of \(progress.count)…"
+                        let fraction = progress.totalBytes > 0 ? min(1, max(0, Double(progress.completedBytes) / Double(progress.totalBytes))) : 0
+                        self.downloadProgress = max(self.downloadProgress, fraction)
+                        let doneMB = Int(progress.completedBytes / 1_000_000)
+                        let totalMB = max(1, Int(progress.totalBytes / 1_000_000))
+                        let pct = Int((fraction * 100).rounded())
+                        let elapsed = startedAt.duration(to: .now)
+                        let elapsedSec = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
+                        var etaText = ""
+                        if elapsedSec >= 2.0, progress.completedBytes > 2_000_000, progress.completedBytes < progress.totalBytes {
+                            let rate = Double(progress.completedBytes) / elapsedSec
+                            let remainingSec = Int(ceil(Double(progress.totalBytes - progress.completedBytes) / max(1, rate)))
+                            if remainingSec >= 60 { etaText = " · ~\(remainingSec / 60)m \(remainingSec % 60)s left" }
+                            else { etaText = " · ~\(remainingSec)s left" }
+                        }
+                        self.modelMessage = "Downloading local model · \(doneMB) / \(totalMB) MB (\(pct)%)\(etaText)"
                     }
                 }
                 modelInstalled = true; modelDownloading = false; modelMessage = "Preparing local speech…"
+                await speech.acceptVerifiedInstall(proof)
                 try await speech.prepare(directory: store.directory, manifest: manifest)
                 modelVerified = true; modelMessage = "Verified and ready · runs offline"; lastModelCheck = "passed"
             } catch is CancellationError { modelMessage = "Download canceled. Temporary files removed." }
-            catch { modelMessage = Task.isCancelled ? "Download canceled. Temporary files removed." : modelInstalled ? "Model unavailable. Remove it and download a fresh copy." : "Download couldn’t be verified. Check your connection and try again." }
+            catch ModelStoreError.insufficientSpace {
+                modelMessage = "Not enough free disk space on this Mac to download the local speech model (about 632 MB needed)."
+            }
+            catch { modelMessage = Task.isCancelled ? "Download canceled. Temporary files removed." : modelInstalled ? "Model unavailable. Remove it and download a fresh copy." : "Download interrupted. Choose Download local model to resume where it left off." }
             modelBusy = false; modelDownloading = false; modelTask = nil; notify()
         }
     }
@@ -720,10 +768,16 @@ final class AppModel: ObservableObject {
         }
         // A new dictation replaces the last one's result on the pill.
         clearPillOutcome()
+        memoryWarningUnloadTask?.cancel(); memoryWarningUnloadTask = nil
+        trailingStopTask?.cancel(); trailingStopTask = nil
         let holdTrigger = fromShortcut && !fromTap && (mode == .hold || mode == .hybrid)
         startupDiagnostics.begin(trigger: fromShortcut ? (holdTrigger ? .holdShortcut : .tapShortcut) : .control,
             practice: practice, at: requestedAt, recognitionDelay: recognitionDelay)
         startupDiagnostics.mark(.permissionsReady)
+        // Begin model readiness off-main immediately so it overlaps with AX inspection (zero audio capture APIs).
+        let modelPrewarm = Task { [speech, store, manifest] in
+            try await speech.prepare(directory: await store.directory, manifest: manifest)
+        }
         // The pending words' field stays watched until they move, so a start that stops short still offers Return.
         let pendingTarget = holding ? target : nil
         if !holding { target?.stopObserving() }
@@ -731,7 +785,7 @@ final class AppModel: ObservableObject {
         stoppedEarly = false
         pasteChosenForSession = false; pasteWithoutFieldLeft = false; pasteWouldHelp = false; sessionPasteFallback = compatibilityPaste
         fromHoldShortcut = holdTrigger
-        audioFlowing = false
+        audioFlowing = false; inputVeryQuiet = false
         if !practice {
             let front = frontAtShortcut
             let chromium = front.map { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier && ChromiumApps.contains($0) } ?? false
@@ -749,11 +803,13 @@ final class AppModel: ObservableObject {
                 target = destination.target
                 pasteChosenForSession = choosesPaste(destination); pasteWouldHelp = Self.pasteFits(destination)
             case .failure(.unresponsive) where !waking:
+                modelPrewarm.cancel()
                 target = pendingTarget; stopInputWatch()
                 message = "The app took too long to check the text field. Try again or use Practice in Within."
                 startupDiagnostics.finish()
                 announce(message); notify(); showMain?(); return
             case .failure(.blocked(.secureField)):
+                modelPrewarm.cancel()
                 target = pendingTarget; stopInputWatch()
                 startupDiagnostics.finish()
                 message = "Dictation is unavailable in protected fields."; announce(message); return
@@ -792,6 +848,7 @@ final class AppModel: ObservableObject {
         startupDiagnostics.mark(.targetCaptured)
         if holding { holdPending(releasing: pendingTarget) }
         guard let id = session.begin() else {
+            modelPrewarm.cancel()
             releaseTarget(); if phase == .recovery { target = pendingTarget }
             startupDiagnostics.finish(); return
         }
@@ -812,8 +869,7 @@ final class AppModel: ObservableObject {
             var capturedSeconds: Double?
             var activeRing: AudioRing?, activeRate = 0.0
             do {
-                let directory = await store.directory
-                try await speech.prepare(directory: directory, manifest: manifest)
+                try await modelPrewarm.value
                 lastModelCheck = "passed"
                 try Task.checkCancellation()
                 guard session.isCurrent(id) else { throw CancellationError() }
@@ -829,7 +885,7 @@ final class AppModel: ObservableObject {
                 }
                 // Mute before capture starts so initial buffers don't pick up playing media.
                 if !practice { muteOutputIfNeeded() }
-                let ring = try capture.start(deviceUID: microphoneUID) { self.startupDiagnostics.mark($0) }
+                let ring = try capture.start(deviceUID: microphoneUID, channelIndex: microphoneChannel) { self.startupDiagnostics.mark($0) }
                 let rate = capture.sampleRate
                 activeRing = ring; activeRate = rate
                 guard session.recording(id) else { capture.stop(); restoreOutputIfNeeded(); throw CancellationError() }
@@ -954,6 +1010,7 @@ final class AppModel: ObservableObject {
         pulse = Task { [weak self] in
             var lastSampleCount: UInt64 = 0
             var lastAudioProgress = started
+            var lastAudible = started
             var nextSafetyCheck = started.advanced(by: .milliseconds(50))
             while !Task.isCancelled {
                 guard let self, session.isCurrent(id), phase == .recording else { return }
@@ -961,12 +1018,19 @@ final class AppModel: ObservableObject {
                 if sampleCount != lastSampleCount {
                     lastSampleCount = sampleCount; lastAudioProgress = .now
                     level = min(1, ring.level * 7); elapsed = Double(sampleCount) / sampleRate
+                    if ring.level >= 0.004 {
+                        lastAudible = .now
+                        if inputVeryQuiet { inputVeryQuiet = false }
+                    } else if audioFlowing, ContinuousClock.now >= lastAudible.advanced(by: .seconds(3)), !inputVeryQuiet {
+                        inputVeryQuiet = true
+                    }
                 }
                 if audioFlowing, ContinuousClock.now >= lastAudioProgress.advanced(by: .seconds(5)) {
                     forcedRecovery = "The microphone stopped sending audio. Review the words captured before it stopped."; stop(cause: .audioStalled); return
                 }
                 if !audioFlowing, sampleCount > 0 {
                     startupDiagnostics.mark(.firstAudioObserved)
+                    lastAudible = .now
                     audioFlowing = true; message = "Listening"; playCue(start: true)
                     announce(typingHint == nil ? "Recording started" : "Recording started. \(Self.typingHintSpoken)")
                 }
@@ -1013,14 +1077,32 @@ final class AppModel: ObservableObject {
         guard phase == .recording else { return }
         stoppedEarly = [.audioStalled, .bufferOverflow, .durationLimit, .inputChanged].contains(cause)
         if !isRecordingNote { deliveryDiagnostics.begin(cause: cause) }
-        capture.stop(); pulse?.cancel(); pulse = nil
-        if !isRecordingNote { deliveryDiagnostics.mark(.captureStopped) }
+        pulse?.cancel(); pulse = nil; inputVeryQuiet = false
         let mutedForThisSession = outputMutedForSession
-        restoreOutputIfNeeded()
         if !isRecordingNote { recordStop(cause, hardwareChord: hardwareChord) }
         _ = session.stopped(id)
         if !mutedForThisSession { playCue(start: false) }
         level = 0; message = "Finishing on this Mac…"; notify(); announce("Recording stopped. Transcribing")
+        // On normal user-initiated dictation stops, keep capture open for 180 ms so final syllables still inside
+        // AVAudioInputNode's hardware buffer flush cleanly into the ring instead of clipping.
+        let useTail = !previewMode && !isRecordingNote && audioFlowing
+            && [.hotKeyRelease, .togglePress, .stopButton, .holdWatchdog].contains(cause)
+        if useTail {
+            trailingStopTask?.cancel()
+            trailingStopTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(180))
+                guard let self, !Task.isCancelled else { return }
+                self.trailingStopTask = nil
+                self.capture.stop()
+                self.deliveryDiagnostics.mark(.captureStopped)
+                self.restoreOutputIfNeeded()
+            }
+        } else {
+            trailingStopTask?.cancel(); trailingStopTask = nil
+            capture.stop()
+            if !isRecordingNote { deliveryDiagnostics.mark(.captureStopped) }
+            restoreOutputIfNeeded()
+        }
     }
     func cancel() { cancel(cause: .cancelButton) }
     func cancel(cause: RecordingStopCause) {
@@ -1034,6 +1116,7 @@ final class AppModel: ObservableObject {
     private func cancel(reason: String, cause: RecordingStopCause) {
         let hadCapture = phase == .recording && !isRecordingNote
         if !isRecordingNote { deliveryDiagnostics.begin(cause: cause) }
+        trailingStopTask?.cancel(); trailingStopTask = nil; inputVeryQuiet = false
         capture.stop(reusingStoppedEngine: false); pulse?.cancel(); pulse = nil; shortcut.stopEscapeMonitor()
         if hadCapture { deliveryDiagnostics.mark(.captureStopped) }
         restoreOutputIfNeeded()
@@ -2870,7 +2953,7 @@ final class AppModel: ObservableObject {
                 lastModelCheck = "passed"
                 try Task.checkCancellation(); guard session.isCurrent(id) else { throw CancellationError() }
                 // The microphone starts before the decoder, as in dictation, so opening words wait in the ring.
-                let ring = try capture.start(deviceUID: microphoneUID, limits: .note)
+                let ring = try capture.start(deviceUID: microphoneUID, channelIndex: microphoneChannel, limits: .note)
                 let rate = capture.sampleRate
                 guard session.recording(id) else { capture.stop(); throw CancellationError() }
                 message = "Starting microphone…"; notify()
@@ -3213,7 +3296,9 @@ final class AppModel: ObservableObject {
             MainActor.assumeIsolated { self?.cancelForBoundary(.userSwitched) }
         })
         for name in [NSWorkspace.sessionDidBecomeActiveNotification, NSWorkspace.didWakeNotification] {
-            observers.append(workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.boundaryEnded() } })
+            observers.append(workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.boundaryEnded(); self?.warmModelIfNeeded() }
+            })
         }
         // Logout, restart or shutdown: an alert would wait while capture runs, so capture stops now and the meeting is
         // finished and saved. If the logout is canceled, Within stays open with the meeting finished.
@@ -3250,7 +3335,10 @@ final class AppModel: ObservableObject {
                 // Switching to a text editor often immediately precedes the shortcut.
                 // Refresh the picker and login-item UI when Within becomes frontmost.
                 if app.processIdentifier == ProcessInfo.processInfo.processIdentifier { self.refreshPermissions() }
-                else { self.refreshCapturePermissions(mayRegisterShortcut: true) }
+                else {
+                    self.refreshCapturePermissions(mayRegisterShortcut: true)
+                    ChromiumApps.prewarm(app)
+                }
             }
         })
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(screenLocked), name: NSNotification.Name("com.apple.screenIsLocked"), object: nil)
@@ -3258,8 +3346,26 @@ final class AppModel: ObservableObject {
         memoryPressure?.setEventHandler { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, let event = self.memoryPressure?.data else { return }
-                self.underMemoryPressure = !event.intersection([.warning, .critical]).isEmpty
-                if self.underMemoryPressure { self.requestUnload() }
+                let critical = event.contains(.critical)
+                let warning = event.contains(.warning)
+                self.underMemoryPressure = critical || warning
+                if critical {
+                    self.memoryWarningUnloadTask?.cancel(); self.memoryWarningUnloadTask = nil
+                    self.requestUnload()
+                } else if warning {
+                    // On 8 GB Macs, routine browser memory warnings shouldn't evict the model immediately:
+                    // wait 60 seconds idle under warning before unloading, and cancel if pressure returns to normal.
+                    if self.memoryWarningUnloadTask == nil {
+                        self.memoryWarningUnloadTask = Task { [weak self] in
+                            try? await Task.sleep(for: .seconds(60))
+                            guard let self, !Task.isCancelled, self.underMemoryPressure else { return }
+                            self.memoryWarningUnloadTask = nil
+                            self.requestUnload()
+                        }
+                    }
+                } else {
+                    self.memoryWarningUnloadTask?.cancel(); self.memoryWarningUnloadTask = nil
+                }
             }
         }
         memoryPressure?.resume()
@@ -3267,10 +3373,13 @@ final class AppModel: ObservableObject {
     @objc private func screenLocked() { cancelForBoundary() }
     @objc private func screenUnlocked() {
         boundaryEnded()
+        warmModelIfNeeded()
+    }
+    private func warmModelIfNeeded() {
         guard !previewMode, modelInstalled, modelVerified, !underMemoryPressure, !modelBusy,
               !workerBusy, phase == .ready, !meetings.isOpen, unlockWarmup == nil else { return }
-        // Lock releases the models. Restore the verified speech model after an actual
-        // unlock so the next shortcut can use it. This path has no capture APIs.
+        // Ensure the verified speech model is warm after wake or unlock if memory pressure unloaded it.
+        // This path has no capture APIs.
         unlockWarmup = Task { [weak self] in
             guard let self else { return }
             defer { unlockWarmup = nil }
@@ -3309,9 +3418,11 @@ final class AppModel: ObservableObject {
             stop(cause: .systemBoundary); requestUnload(); return
         }
         // Stop audio before querying diagnostic state or invalidating the session.
+        trailingStopTask?.cancel(); trailingStopTask = nil; inputVeryQuiet = false
         let hadCapture = phase == .recording
         if isActive { deliveryDiagnostics.begin(cause: .systemBoundary) }
         capture.stop(reusingStoppedEngine: false)
+        capture.preventReuse()
         if hadCapture { deliveryDiagnostics.mark(.captureStopped) }
         recordStop(.systemBoundary)
         // A paste or typing/write delivery already under way finishes cleanly instead of claiming cancellation.
@@ -3322,7 +3433,8 @@ final class AppModel: ObservableObject {
             message = "Your pending words are still here. Review when you’re ready."; notify()
         }
         gesture.reset(); shortcutActivationID = nil; shortcutDownAt = nil
-        requestUnload()
+        // Public speech weights hold no user speech (decoder state is discarded per session), so keep them warm
+        // across lock/sleep to avoid cold-start stalls after unlocking; unload on memory pressure, removal, or quit.
     }
     /// After unlock or wake: a meeting a boundary paused says so now, once, rather than while the screen locked.
     private func announceBoundaryPause() {
@@ -3679,7 +3791,12 @@ final class AppModel: ObservableObject {
                    MeetingSegment(source: .you, offset: 20, text: "Happy to be here.")],
         stretches: [MeetingStretch(start: 0, sources: [.you, .others])])
     func shutdown() {
-        unlockWarmup?.cancel()
+        unlockWarmup?.cancel(); unlockWarmup = nil
+        memoryWarningUnloadTask?.cancel(); memoryWarningUnloadTask = nil
+        trailingStopTask?.cancel(); trailingStopTask = nil
+        historyTimer?.invalidate(); historyTimer = nil
+        updateTimer?.invalidate(); updateTimer = nil
+        memoryPressure?.cancel(); memoryPressure = nil
         // Before anything else, so quitting never leaves a meeting source running.
         meetings.emergencyStop()
         meetingWatcher.update(on: false)

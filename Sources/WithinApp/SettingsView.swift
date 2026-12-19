@@ -8,7 +8,7 @@ struct MicrophoneControls: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 Picker("Microphone", selection: $model.microphoneUID) {
-                    Text("System default").tag("")
+                    Text(model.defaultInputDevice.map { "System default (\($0.name))" } ?? "System default").tag("")
                     ForEach(model.devices) { Text($0.name).tag($0.id) }
                     if !model.microphoneUID.isEmpty && !model.selectedInputAvailable {
                         Text("Selected microphone unavailable").tag(model.microphoneUID)
@@ -18,6 +18,24 @@ struct MicrophoneControls: View {
                     Image(systemName: "arrow.clockwise")
                 }.help("Refresh microphones and permissions")
                     .accessibilityLabel("Refresh microphones and permissions")
+            }
+            if model.activeInputChannelCount > 1 {
+                Picker("Input channel", selection: $model.microphoneChannel) {
+                    ForEach(0..<model.activeInputChannelCount, id: \.self) { ch in
+                        Text("Channel \(ch + 1)").tag(ch)
+                    }
+                }.disabled(model.workerBusy || model.phase != .ready)
+            }
+            if model.activeInputIsBluetooth {
+                HStack(alignment: .top, spacing: 10) {
+                    Label("Bluetooth microphones switch headphones to lower-quality call audio and start slower. Keeping your Mac’s built-in microphone avoids that while keeping Bluetooth headphones for output.", systemImage: "wave.3.right")
+                        .font(.system(size: 11)).foregroundStyle(Palette.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let builtIn = model.builtInInputDevice {
+                        Button("Use \(builtIn.name)") { model.useBuiltInMicrophone() }.quietAction()
+                            .disabled(model.workerBusy || model.phase != .ready)
+                    }
+                }
             }
             if !model.selectedInputAvailable {
                 Label(model.devices.isEmpty ? "No microphone found. Connect one, then refresh." : "This microphone is disconnected. Choose another or reconnect it.", systemImage: "exclamationmark.triangle")

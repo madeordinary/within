@@ -370,6 +370,16 @@ enum ChromiumApps {
         return answer
     }
 
+    /// Pre-warms the Chromium bundle cache off the main actor when an app activates so shortcut press never blocks on disk I/O.
+    static func prewarm(_ app: NSRunningApplication) {
+        if app.bundleIdentifier.map(AccessibilityTarget.typingApps.contains) == true { return }
+        guard let bundle = app.bundleURL?.standardizedFileURL, known[bundle] == nil else { return }
+        Task.detached(priority: .utility) {
+            let answer = ChromiumBundle.contains(bundle)
+            await MainActor.run { ChromiumApps.known[bundle] = answer }
+        }
+    }
+
     /// Sets Electron's documented switch for assistive apps, once per process. Chromium browsers don't
     /// support it and answer that the attribute is unsupported, which changes nothing.
     static func wake(_ app: NSRunningApplication, element: AXUIElement) {

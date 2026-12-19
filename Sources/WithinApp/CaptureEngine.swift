@@ -7,6 +7,9 @@ struct MicrophoneDevice: Identifiable, Equatable {
     let id: String
     let objectID: AudioDeviceID
     let name: String
+    var channelCount: Int = 1
+    var isBluetooth: Bool = false
+    var isBuiltIn: Bool = false
 }
 
 @MainActor
@@ -28,7 +31,8 @@ final class CaptureEngine {
 
     func resetDiagnostics() { lastConfigurationChange = nil }
 
-    func start(deviceUID: String, limits: CaptureLimits = .dictation, didReach: (RecordingStartupStage) -> Void = { _ in }) throws -> AudioRing {
+    func start(deviceUID: String, channelIndex: Int = 0, limits: CaptureLimits = .dictation,
+               didReach: (RecordingStartupStage) -> Void = { _ in }) throws -> AudioRing {
         guard engine == nil, AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { throw CaptureFailure.permission }
         // Resolve the route again on every press, including the current system default.
         guard let selected = Self.inputDevice(forUID: deviceUID) else { throw CaptureFailure.device }
@@ -60,42 +64,64 @@ final class CaptureEngine {
             didReach(.audioDeviceSelected)
             let inputFormat = input.inputFormat(forBus: 0)
             let format = input.outputFormat(forBus: 0)
-            guard format.channelCount > 0, format.sampleRate >= 8000, format.sampleRate <= 192000,
+            guard inputFormat.sampleRate > 0, format.channelCount > 0, format.sampleRate >= 8000, format.sampleRate <= 192000,
                   format.commonFormat == .pcmFormatFloat32, !format.isInterleaved else { throw CaptureFailure.format }
+            let safeChannel = min(max(0, channelIndex), Int(format.channelCount) - 1)
             sampleRate = format.sampleRate
             let ring = AudioRing(capacity: limits.ringCapacity(sampleRate: sampleRate), sampleLimit: limits.sampleLimit(sampleRate: sampleRate),
                                  sampleRate: sampleRate)
             self.ring = ring
             input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
-                // The real-time callback only copies channel zero into a fixed C ring.
+                // The real-time callback copies only the chosen channel into a fixed C ring.
                 // No actors, file I/O, heap work, logs, or queued Task per callback.
-                if let channel = buffer.floatChannelData?[0] { _ = ring.push(channel, count: Int(buffer.frameLength)) }
+                guard let channels = buffer.floatChannelData, safeChannel < Int(buffer.format.channelCount) else { return }
+                _ = ring.push(channels[safeChannel], count: Int(buffer.frameLength))
             }
             tapInstalled = true
             didReach(.audioTapInstalled)
-            engine.prepare()
-            didReach(.audioEnginePrepared)
-            try engine.start()
-            mayReuseEngine = true
-            didReach(.audioEngineStarted)
+            // Observe route changes BEFORE starting the engine so startup renegotiation isn't missed.
             configurationObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self, weak engine] _ in
                 // Return from AVFAudio's notification before querying or tearing down its engine.
                 Task { @MainActor [weak self, weak engine] in
                     guard let self, let engine, self.engine === engine, self.captureID == id else { return }
                     let input = engine.inputNode
                     let device = input.audioUnit.flatMap { Self.currentDevice($0) }
+                    let alive = device.map { Self.deviceIsAvailable($0) } ?? false
+                    let currentFormat = input.outputFormat(forBus: 0)
                     let observation = AudioConfigurationObservation(
                         engineRunning: engine.isRunning,
                         deviceUnchanged: device == initialDevice,
-                        deviceAvailable: device.map { Self.deviceIsAvailable($0) } ?? false,
+                        deviceAvailable: alive,
                         inputFormatUnchanged: input.inputFormat(forBus: 0).isEqual(inputFormat),
-                        tapFormatUnchanged: input.outputFormat(forBus: 0).isEqual(format))
+                        tapFormatUnchanged: currentFormat.isEqual(format))
                     self.lastConfigurationChange = observation
-                    // A queued notification alone does not establish that the active input changed.
-                    // Never restart a stopped engine or switch devices within an active dictation.
+                    // If the input device itself is unchanged, alive, and still at the same sample rate (e.g. an
+                    // output-only route change like headphones plugging in), rebuild the tap on the same device
+                    // instead of killing the dictation. Never switch devices or sample rates mid-session.
+                    if !engine.isRunning, device == initialDevice, alive,
+                       abs(currentFormat.sampleRate - format.sampleRate) < 1.0,
+                       currentFormat.channelCount > 0, currentFormat.commonFormat == .pcmFormatFloat32,
+                       !currentFormat.isInterleaved, let activeRing = self.ring, activeRing.status == 0 {
+                        let channel = min(max(0, channelIndex), Int(currentFormat.channelCount) - 1)
+                        input.removeTap(onBus: 0)
+                        input.installTap(onBus: 0, bufferSize: 1024, format: currentFormat) { buffer, _ in
+                            guard let channels = buffer.floatChannelData, channel < Int(buffer.format.channelCount) else { return }
+                            _ = activeRing.push(channels[channel], count: Int(buffer.frameLength))
+                        }
+                        if (try? engine.start()) != nil, engine.isRunning { return }
+                    }
                     if observation.requiresStop { self.preventReuse(); self.onConfigurationChanged?() }
                 }
             }
+            engine.prepare()
+            didReach(.audioEnginePrepared)
+            try engine.start()
+            // Re-verify active route after startup in case the device changed during prepare/start.
+            guard engine.isRunning, Self.currentDevice(unit) == initialDevice, Self.deviceIsAvailable(initialDevice) else {
+                throw CaptureFailure.device
+            }
+            mayReuseEngine = true
+            didReach(.audioEngineStarted)
             return ring
         } catch { stop(reusingStoppedEngine: false); throw error }
     }
@@ -161,24 +187,57 @@ final class CaptureEngine {
         return AudioObjectGetPropertyDataSize(device, &address, 0, nil, &size) == noErr && size > 0
     }
 
+    private static func inputChannelCount(_ device: AudioDeviceID) -> Int {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreamConfiguration,
+            mScope: kAudioDevicePropertyScopeInput, mElement: kAudioObjectPropertyElementMain)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(device, &address, 0, nil, &size) == noErr, size > 0 else { return 1 }
+        let raw = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: MemoryLayout<AudioBufferList>.alignment)
+        defer { raw.deallocate() }
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, raw) == noErr else { return 1 }
+        let list = UnsafeMutableAudioBufferListPointer(raw.assumingMemoryBound(to: AudioBufferList.self))
+        let total = list.reduce(0) { $0 + Int($1.mNumberChannels) }
+        return max(1, total)
+    }
+
+    private static func transportType(_ device: AudioDeviceID) -> UInt32 {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyTransportType,
+            mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var transport: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &transport) == noErr else { return 0 }
+        return transport
+    }
+
+    static func deviceInfo(forUID uid: String) -> MicrophoneDevice? {
+        guard let id = inputDevice(forUID: uid) else { return nil }
+        return makeDevice(id: id)
+    }
+
+    private static func makeDevice(id: AudioDeviceID) -> MicrophoneDevice? {
+        guard hasInputStreams(id) else { return nil }
+        func string(_ selector: AudioObjectPropertySelector) -> String? {
+            var property = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+            var result: Unmanaged<CFString>?
+            var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+            guard AudioObjectGetPropertyData(id, &property, 0, nil, &size, &result) == noErr else { return nil }
+            return result?.takeRetainedValue() as String?
+        }
+        guard let uid = string(kAudioDevicePropertyDeviceUID), let name = string(kAudioObjectPropertyName) else { return nil }
+        let transport = transportType(id)
+        let bluetooth = transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE
+        let builtIn = transport == kAudioDeviceTransportTypeBuiltIn
+        return MicrophoneDevice(id: uid, objectID: id, name: name, channelCount: inputChannelCount(id),
+                                isBluetooth: bluetooth, isBuiltIn: builtIn)
+    }
+
     static func devices() -> [MicrophoneDevice] {
         var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
         var size: UInt32 = 0
         guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size) == noErr else { return [] }
         var ids = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.size)
         guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &ids) == noErr else { return [] }
-        return ids.compactMap { id in
-            guard hasInputStreams(id) else { return nil }
-            func string(_ selector: AudioObjectPropertySelector) -> String? {
-                var property = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-                var result: Unmanaged<CFString>?
-                var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
-                guard AudioObjectGetPropertyData(id, &property, 0, nil, &size, &result) == noErr else { return nil }
-                return result?.takeRetainedValue() as String?
-            }
-            guard let uid = string(kAudioDevicePropertyDeviceUID), let name = string(kAudioObjectPropertyName) else { return nil }
-            return MicrophoneDevice(id: uid, objectID: id, name: name)
-        }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        return ids.compactMap(makeDevice).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 }
 

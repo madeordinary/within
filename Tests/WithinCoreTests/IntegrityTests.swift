@@ -23,6 +23,9 @@ final class IntegrityTests: XCTestCase {
     }
     func testExtraFilesAreRefused() throws {
         let root = try fixture()
+        // Regular Finder .DS_Store files are tolerated so inspecting the model folder never bricks it.
+        try Data("finder".utf8).write(to: root.appendingPathComponent(".DS_Store"))
+        XCTAssertNoThrow(try ModelIntegrity.verify(manifest(), at: root))
         try Data("untrusted".utf8).write(to: root.appendingPathComponent("extra.bin"))
         XCTAssertThrowsError(try ModelIntegrity.verify(manifest(), at: root)) { XCTAssertEqual($0 as? IntegrityError, .unexpectedFile) }
     }

@@ -134,6 +134,20 @@ final class WorkflowTests: XCTestCase {
         XCTAssertFalse(clicks.heardSound(sampleRate: rate))
         // A 0.1 s burst is still too short to count as speech.
         XCTAssertFalse(capture { $0 < 4800 ? 0.0045 : 0.0001 }.heardSound(sampleRate: rate))
+        // A single 0.1-amplitude click in a 1-second 48 kHz clip exceeds meanEnergy (2.08e-7 >= 2.0e-7)
+        // but lights only one 10 ms window (< 50 ms), so it must NOT pass as speech.
+        let oneSecondClick = AudioRing(capacity: 48_000, sampleLimit: 48_000, sampleRate: rate)
+        var clickBuf = [Float](repeating: 0, count: 48_000)
+        clickBuf[1000] = 0.1
+        clickBuf.withUnsafeBufferPointer { _ = oneSecondClick.push($0.baseAddress!, count: 48_000) }
+        XCTAssertGreaterThan(oneSecondClick.meanEnergy, 0.0000002)
+        XCTAssertFalse(oneSecondClick.heardSound(sampleRate: rate))
+        // A short 100 ms spoken syllable in a 1-second clip has both energy and >= 50 ms audible windows.
+        let shortWord = AudioRing(capacity: 48_000, sampleLimit: 48_000, sampleRate: rate)
+        var wordBuf = [Float](repeating: 0, count: 48_000)
+        for i in 0..<4800 { wordBuf[i] = 0.01 }
+        wordBuf.withUnsafeBufferPointer { _ = shortWord.push($0.baseAddress!, count: 48_000) }
+        XCTAssertTrue(shortWord.heardSound(sampleRate: rate))
     }
     func testClicksStraddlingWindowsAtALowRateStillDoNotCountAsSpeech() {
         // At 8 kHz, two 2-sample clicks each straddling a window boundary light four 10 ms windows: 40 ms.

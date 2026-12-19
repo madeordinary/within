@@ -1047,7 +1047,13 @@ struct PillView: View {
     private let caution = Palette.pillCaution
     /// While listening, a known reason Within won't type into the app in front replaces "Listening".
     private var status: String {
-        model.phase == .recording ? (model.audioFlowing ? model.typingHint ?? "Listening" : "Starting mic…") : model.phase == .preparing ? "Preparing…" : "Finishing…"
+        if model.phase == .recording {
+            if model.audioFlowing {
+                return model.typingHint ?? (model.inputVeryQuiet ? "Listening · very quiet" : "Listening")
+            }
+            return model.activeInputIsBluetooth ? "Starting Bluetooth mic…" : "Starting mic…"
+        }
+        return model.phase == .preparing ? "Preparing…" : "Finishing…"
     }
     /// After a dictation: the result for a moment, in place of the recording controls.
     private var outcome: AppModel.PillOutcome? { Self.outcome(for: model) }

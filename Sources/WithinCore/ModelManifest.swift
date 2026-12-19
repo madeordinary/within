@@ -37,22 +37,44 @@ public struct ModelManifest: Codable, Equatable, Sendable {
 
 public enum IntegrityError: Error, Equatable { case invalidManifest, missing, unsafePath, wrongSize, wrongHash, unexpectedFile, changedDuringVerification }
 
+/// An off-actor verified proof for one manifest and directory snapshot; never persisted across launches.
+public struct VerifiedModelProof: Sendable {
+    let manifest: ModelManifest
+    fileprivate let snapshot: ModelFileSnapshot
+    let verifiedAt: ContinuousClock.Instant
+}
+
 /// A short-lived proof for resident models, never a persisted trust decision.
 public struct ModelVerificationCache {
     public static let maximumAge: Duration = .seconds(300)
     /// An idle refresh starts this long before the proof expires, so a dictation start rarely finds it stale and
     /// pays for hashing every model file itself.
     public static let refreshMargin: Duration = .seconds(90)
+    public let maximumAge: Duration
+    public let refreshMargin: Duration
     private var manifest: ModelManifest?
     private var snapshot: ModelFileSnapshot?
     private var verifiedAt: ContinuousClock.Instant?
-    public init() {}
+    public init(maximumAge: Duration = Self.maximumAge, refreshMargin: Duration = Self.refreshMargin) {
+        self.maximumAge = maximumAge; self.refreshMargin = refreshMargin
+    }
     public mutating func invalidate() { manifest = nil; snapshot = nil; verifiedAt = nil }
+
+    /// Installs a proof produced off-actor (e.g. by background verification or a just-completed download).
+    public mutating func install(_ proof: VerifiedModelProof) {
+        manifest = proof.manifest; snapshot = proof.snapshot; verifiedAt = proof.verifiedAt
+    }
+
+    /// True if current on-disk metadata (inode, size, mode, mtime, ctime) still matches the cached proof.
+    public func metadataMatches(_ proposedManifest: ModelManifest, at root: URL) throws -> Bool {
+        guard manifest == proposedManifest, let snapshot else { return false }
+        return try ModelIntegrity.snapshot(proposedManifest, at: root) == snapshot
+    }
 
     /// True once a proof is old enough to refresh. Without a proof the next start hashes anyway.
     public func needsRefresh(now: ContinuousClock.Instant = .now) -> Bool {
         guard let verifiedAt, now >= verifiedAt else { return false }
-        return verifiedAt.duration(to: now) >= Self.maximumAge - Self.refreshMargin
+        return verifiedAt.duration(to: now) >= maximumAge - refreshMargin
     }
     /// Returns true when full hashing ran. Metadata is inspected even on a cache hit.
     @discardableResult public mutating func verify(_ proposedManifest: ModelManifest, at root: URL,
@@ -60,7 +82,7 @@ public struct ModelVerificationCache {
         do {
             let current = try ModelIntegrity.snapshot(proposedManifest, at: root)
             if !force, manifest == proposedManifest, snapshot == current,
-               let verifiedAt, now >= verifiedAt, verifiedAt.duration(to: now) < Self.maximumAge { return false }
+               let verifiedAt, now >= verifiedAt, verifiedAt.duration(to: now) < maximumAge { return false }
             invalidate()
             let verified = try ModelIntegrity.verifiedSnapshot(proposedManifest, at: root)
             try Task.checkCancellation()
@@ -73,7 +95,7 @@ public struct ModelVerificationCache {
     }
 }
 
-private struct ModelFileSnapshot: Equatable {
+private struct ModelFileSnapshot: Equatable, Sendable {
     struct Entry: Equatable {
         let path: String
         let device: Int32
@@ -104,6 +126,21 @@ public enum ModelIntegrity {
 
     public static func verify(_ manifest: ModelManifest, at proposedRoot: URL) throws {
         _ = try verifiedSnapshot(manifest, at: proposedRoot)
+    }
+
+    /// Runs full SHA-256 verification and returns a Sendable proof suitable for off-actor execution.
+    public static func verifyOffActor(_ manifest: ModelManifest, at proposedRoot: URL,
+                                      now: ContinuousClock.Instant = .now) throws -> VerifiedModelProof {
+        let verified = try verifiedSnapshot(manifest, at: proposedRoot)
+        return VerifiedModelProof(manifest: manifest, snapshot: verified, verifiedAt: now)
+    }
+
+    /// Builds a proof from a freshly downloaded and individually hashed staging directory after moving it into place.
+    /// Verifies directory structure, permissions, and exact file sizes without re-reading all 632 MB from disk.
+    public static func snapshotProof(_ manifest: ModelManifest, at proposedRoot: URL,
+                                     now: ContinuousClock.Instant = .now) throws -> VerifiedModelProof {
+        let current = try snapshot(manifest, at: proposedRoot)
+        return VerifiedModelProof(manifest: manifest, snapshot: current, verifiedAt: now)
     }
 
     fileprivate static func verifiedSnapshot(_ manifest: ModelManifest, at root: URL) throws -> ModelFileSnapshot {
@@ -150,6 +187,9 @@ public enum ModelIntegrity {
             guard path.hasPrefix(prefix) else { throw IntegrityError.unsafePath }
             let relative = String(path.dropFirst(prefix.count))
             let value = try entry(url, path: relative)
+            // Ignore Finder metadata files (.DS_Store) when regular files, so browsing the model folder doesn't break it.
+            // Symlinks named .DS_Store are still refused by `entry()` above.
+            if value.mode & S_IFMT == S_IFREG, url.lastPathComponent == ".DS_Store" { continue }
             entries.append(value)
             if value.mode & S_IFMT == S_IFREG {
                 guard let size = expected[relative] else { throw IntegrityError.unexpectedFile }
