@@ -315,7 +315,7 @@ final class MeetingExportTests: XCTestCase {
         XCTAssertEqual(DocumentRetention.restored(from: nil), .untilDeleted)
         XCTAssertEqual(DocumentRetention.restored(from: "days90"), .days90)
         XCTAssertEqual(DocumentRetention.restored(from: "forever"), .untilDeleted)
-        XCTAssertEqual(DocumentRetention.allCases.map(\.interval), [nil, 30 * 86_400, 90 * 86_400, 365 * 86_400])
+        XCTAssertEqual(DocumentRetention.allCases.map(\.interval), [nil, 30 * 86_400, 90 * 86_400, 365 * 86_400] as [TimeInterval?])
         let id = UUID()
         XCTAssertEqual(DocumentRetention.days90.expired([(id, now.addingTimeInterval(-90 * 86_400))], now: now), [id])
         XCTAssertEqual(DocumentRetention.days90.expired([(id, now.addingTimeInterval(-90 * 86_400 + 1))], now: now), [])
