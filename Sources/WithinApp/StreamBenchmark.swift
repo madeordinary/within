@@ -5,10 +5,16 @@ import FluidAudio
 import WithinCore
 import Darwin
 
-/// Developer reports are owner-only (0600), even when they replace an earlier report, and never follow a link.
+/// Developer reports are owner-only (0600), and never follow a link. In Release builds, only new files may be created
+/// (`O_EXCL`) so `--native-checks` can never overwrite an existing file on disk.
 func writeReport(_ report: [String: Any], to url: URL) throws {
     let data = try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
-    let descriptor = open(url.path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0o600)
+    #if DEBUG
+    let flags = O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW
+    #else
+    let flags = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW
+    #endif
+    let descriptor = open(url.path, flags, 0o600)
     guard descriptor >= 0 else { throw CocoaError(.fileWriteNoPermission) }
     let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
     guard fchmod(descriptor, 0o600) == 0 else { throw CocoaError(.fileWriteNoPermission) }

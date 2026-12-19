@@ -235,7 +235,7 @@ public struct DiagnosticsReport: Encodable {
     public let microphoneSelection: String
     public let modelInstalled: Bool
     public let modelRevision: String
-    public let modelVerificationPolicy = "Full pinned SHA-256 at install and load; metadata checked each session; background verification off the speech actor"
+    public let modelVerificationPolicy = "Full pinned SHA-256 at install and cold load; 1-hour proof with metadata checked each session and off-actor idle refresh"
     public let lastModelCheck: String
     public let lastErrorCode: String
     public let lastRecordingStop: RecordingStopDiagnostic?

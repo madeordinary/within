@@ -145,9 +145,9 @@ func insertionProbe() async {
             let typesBefore = board.types ?? [], stringBefore = board.string(forType: .string)
             let pasteStarted = clock.now
             switch await CompatibilityPaste.perform(text: "Within probe ", into: destination, stillCurrent: { true }, waitForRestoration: true) {
-            case .pasted(_, let confirmed, let readObserved, let memory, let restored):
+            case .pasted(_, let confirmed, let readObserved, let memory, let restoration):
                 report["outcome"] = "pasted"; report["confirmed"] = confirmed; report["readObserved"] = readObserved; report["memory"] = memory != nil
-                report["clipboardRestoredReported"] = restored
+                report["clipboardRestoredReported"] = restoration == .restored
                 if let timing = CompatibilityPaste.lastTiming {
                     report["readBeforePress"] = timing.readBeforePress
                     report["readAfterPressMs"] = timing.readAfterPressMs ?? NSNull()

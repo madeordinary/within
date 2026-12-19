@@ -52,36 +52,53 @@ enum SystemOutput {
         return AudioObjectHasProperty(device, &property) && AudioObjectIsPropertySettable(device, &property, &settable) == noErr && settable.boolValue
     }
 
-    @discardableResult static func setMuted(_ device: AudioObjectID, _ muted: Bool) -> Bool {
+    enum MuteWriteResult: Equatable { case confirmed, unconfirmed, failed }
+
+    /// Writes the output mute switch and reads back the resulting state (with brief retries for CoreAudio lag).
+    /// Returns `.confirmed` only when readback positively matches `muted`; `.unconfirmed` when the write succeeded
+    /// but readback couldn't confirm it; `.failed` when `AudioObjectSetPropertyData` itself failed.
+    @discardableResult static func setMutedDetailed(_ device: AudioObjectID, _ muted: Bool) -> MuteWriteResult {
         var property = address(kAudioDevicePropertyMute, kAudioDevicePropertyScopeOutput)
         var value: UInt32 = muted ? 1 : 0
-        guard AudioObjectSetPropertyData(device, &property, 0, nil, UInt32(MemoryLayout<UInt32>.size), &value) == noErr else { return false }
-        return (isMuted(device) ?? muted) == muted
+        guard AudioObjectSetPropertyData(device, &property, 0, nil, UInt32(MemoryLayout<UInt32>.size), &value) == noErr else {
+            return .failed
+        }
+        for attempt in 0..<3 {
+            if isMuted(device) == muted { return .confirmed }
+            if attempt < 2 { usleep(5_000) }
+        }
+        return .unconfirmed
     }
 
-    /// Audio clients by bundle ID with running input/output flags; empty where unsupported.
-    /// An active process whose bundle ID can't be read is still included with an empty ID so
-    /// an unbundled call helper using the microphone isn't silently ignored.
-    static func audioClients() -> [AudioClientSnapshot] {
+    @discardableResult static func setMuted(_ device: AudioObjectID, _ muted: Bool) -> Bool {
+        setMutedDetailed(device, muted) == .confirmed
+    }
+
+    /// Audio clients by bundle ID with running input/output flags; nil when the process list cannot be read
+    /// so callers conservatively skip muting rather than muting over an unseen call.
+    /// An active process whose bundle ID or input flag can't be read is conservatively treated as active input.
+    static func audioClients() -> [AudioClientSnapshot]? {
         var property = address(kAudioHardwarePropertyProcessObjectList)
         var size: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &property, 0, nil, &size) == noErr else { return [] }
+        guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &property, 0, nil, &size) == noErr else { return nil }
         var objects = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
-        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &property, 0, nil, &size, &objects) == noErr else { return [] }
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &property, 0, nil, &size, &objects) == noErr else { return nil }
         return objects.compactMap { object in
-            func flag(_ selector: AudioObjectPropertySelector) -> Bool {
+            func flag(_ selector: AudioObjectPropertySelector) -> Bool? {
                 var flagProperty = address(selector)
                 var value: UInt32 = 0
                 var valueSize = UInt32(MemoryLayout<UInt32>.size)
-                return AudioObjectGetPropertyData(object, &flagProperty, 0, nil, &valueSize, &value) == noErr && value != 0
+                guard AudioObjectGetPropertyData(object, &flagProperty, 0, nil, &valueSize, &value) == noErr else { return nil }
+                return value != 0
             }
             var bundleProperty = address(kAudioProcessPropertyBundleID)
             var bundle: Unmanaged<CFString>?
             var bundleSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
             let id: String? = AudioObjectGetPropertyData(object, &bundleProperty, 0, nil, &bundleSize, &bundle) == noErr
                 ? bundle?.takeRetainedValue() as String? : nil
-            let runningInput = flag(kAudioProcessPropertyIsRunningInput)
-            let runningOutput = flag(kAudioProcessPropertyIsRunningOutput)
+            // If we cannot read whether another process is using input, treat it conservatively as active input.
+            let runningInput = flag(kAudioProcessPropertyIsRunningInput) ?? true
+            let runningOutput = flag(kAudioProcessPropertyIsRunningOutput) ?? false
             guard id != nil || runningInput || runningOutput else { return nil }
             return AudioClientSnapshot(bundleID: id ?? "", runningInput: runningInput, runningOutput: runningOutput)
         }

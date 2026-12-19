@@ -605,12 +605,13 @@ struct SessionStatusView: View {
     private var dictationStatus: some View {
         HStack(spacing: 10) {
             HStack(spacing: 8) {
-                Image(systemName: model.phase == .recording ? "mic.fill" : model.phase == .recovery ? "text.bubble" : "mic.slash")
-                    .font(.system(size: 11, weight: .medium)).foregroundStyle(model.phase == .recording ? Palette.accent : Palette.secondary)
+                let micActive = model.phase == .recording || model.isTestingMicrophone
+                Image(systemName: micActive ? "mic.fill" : model.phase == .recovery ? "text.bubble" : "mic.slash")
+                    .font(.system(size: 11, weight: .medium)).foregroundStyle(micActive ? Palette.accent : Palette.secondary)
                     .accessibilityHidden(true)
-                Text(model.phase == .recording ? (model.audioFlowing ? "Microphone on · \(Int(meter.elapsed))s" : "Starting microphone…") : "Microphone off")
+                Text(model.isTestingMicrophone ? "Testing microphone" : model.phase == .recording ? (model.audioFlowing ? "Microphone on · \(Int(meter.elapsed))s" : "Starting microphone…") : "Microphone off")
                     .font(.system(size: 12, weight: .semibold))
-                let detail = Self.statusDetail(model.message, microphoneOffShown: model.phase != .recording)
+                let detail = Self.statusDetail(model.message, microphoneOffShown: !micActive)
                 if !detail.isEmpty {
                     Text(detail).font(.system(size: 12)).foregroundStyle(Palette.secondary).lineLimit(2)
                 }
@@ -753,7 +754,7 @@ struct SetupView: View {
                             HStack(spacing: 12) {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text("Paste when Within can’t type directly").font(.system(size: 13, weight: .semibold))
-                                    Text("Within types directly into standard Mac apps and Claude. With this on, Chrome, Slack, VS Code, ChatGPT, and other web apps get a brief paste instead, and Within puts back what you had copied (kept off Universal Clipboard). Turn it off to review words instead.")
+                                    Text("Within types directly into standard Mac apps and Claude. With this on, Chrome, Slack, VS Code, ChatGPT, and other web apps get a brief paste instead, and Within puts back what you had copied (kept off Universal Clipboard; copied passwords or private clipboard items are cleared instead of restored). Turn it off to review words instead.")
                                         .font(.system(size: 12)).foregroundStyle(Palette.secondary).fixedSize(horizontal: false, vertical: true)
                                 }
                                 Spacer(minLength: 12)

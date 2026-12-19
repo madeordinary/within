@@ -148,10 +148,25 @@ struct HistorySection: View {
                             Button("Show in Finder") { model.showHistoryInFinder() }.quietAction()
                             Button("Start fresh") { model.startFreshHistory() }.quietAction()
                         }
+                        Text("Start fresh moves the unreadable file aside in your History folder so you can inspect or delete it later.")
+                            .font(.system(size: 11)).foregroundStyle(Palette.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     } else if model.historyDeletionPending {
                         Button("Try removing again") { model.retryDeletingHistory() }.quietAction()
                     }
                 }
+            }
+            if model.historySetAsideCount > 0 {
+                HStack(alignment: .center, spacing: 10) {
+                    Text(model.historySetAsideCount == 1
+                         ? "1 unreadable history copy is kept in your History folder."
+                         : "\(model.historySetAsideCount) unreadable history copies are kept in your History folder.")
+                        .font(.system(size: 12)).foregroundStyle(Palette.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    Button("Show in Finder") { model.showHistoryInFinder(setAside: true) }.quietAction()
+                    Button("Delete copies", role: .destructive) { model.removeUnreadableHistoryCopies() }.quietAction()
+                }.withinSurface(padding: 12)
             }
             if model.historyNeedsReconfirmation && keeping {
                 HistoryReconfirmCard(model: model, openSettings: openSettings)
@@ -256,7 +271,7 @@ struct HistoryRow: View {
     @State private var hovering = false
     @State private var expanded = false
     @State private var confirmingDelete = false
-    private var canExpand: Bool { entry.text.count > 160 || entry.text.contains("\n") }
+    private var canExpand: Bool { entry.text.count > 80 || entry.text.contains("\n") }
     var body: some View {
         let time = entry.date.formatted(date: .omitted, time: .shortened)
         HStack(alignment: .firstTextBaseline, spacing: 14) {

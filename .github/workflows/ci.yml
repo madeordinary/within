@@ -12,15 +12,37 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Select Swift 6.2 toolchain (Xcode 26+)
+        run: |
+          for app in /Applications/Xcode_26*.app /Applications/Xcode_27*.app /Applications/Xcode.app; do
+            if [ -d "$app/Contents/Developer" ]; then
+              if "$app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift" --version | grep -qE 'Swift version (6\.[2-9]|[7-9]\.)'; then
+                sudo xcode-select -s "$app/Contents/Developer"
+                break
+              fi
+            fi
+          done
+          swift --version
       - name: Check publication policy and tooling tests
         run: |
           python3 scripts/publication_policy.py --all-history
           python3 -m unittest discover -s Tests/Tooling -p 'test_*.py'
       - name: Run Swift tests and C11 audio ring TSan stress
         run: ./scripts/test.sh
-      - name: Build Within app target
-        run: swift build
-      - name: Run synthetic native checks
+      - name: Build Debug and run native checks
         run: |
-          .build/debug/Within --native-checks /tmp/within-ci-native-checks.json
-          python3 -c "import json, sys; d=json.load(open('/tmp/within-ci-native-checks.json')); failed=[k for k,v in d.items() if v is False]; print('native-checks keys:', len(d), 'failed:', failed); sys.exit(0 if d.get('allPassed') else 1)"
+          swift build
+          .build/debug/Within --native-checks /tmp/within-ci-debug-checks.json
+          python3 -c "import json, sys; d=json.load(open('/tmp/within-ci-debug-checks.json')); failed=[k for k,v in d.items() if v is False]; print('debug native-checks keys:', len(d), 'failed:', failed); sys.exit(0 if d.get('allPassed') else 1)"
+      - name: Build Release and verify probe boundary
+        run: |
+          swift build -c release
+          rm -f /tmp/within-ci-release-checks.json
+          .build/release/Within --native-checks /tmp/within-ci-release-checks.json
+          python3 -c "import json, sys; d=json.load(open('/tmp/within-ci-release-checks.json')); failed=[k for k,v in d.items() if v is False]; print('release native-checks keys:', len(d), 'failed:', failed); sys.exit(0 if d.get('allPassed') else 1)"
+          for flag in --meeting-tap-probe --insertion-probe --crash-fixture --audio-processes; do
+            if .build/release/Within "$flag" >/dev/null 2>&1; then
+              echo "Release binary unexpectedly accepted $flag" >&2
+              exit 1
+            fi
+          done

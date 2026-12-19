@@ -356,5 +356,12 @@ final class InsertionTrialTests: XCTestCase {
         let afterWord = FieldSnapshot(characters: 6, selectionLocation: 6, selectionLength: 0)
         let wordMemory = InsertionMemory(inserted: "Hello.", after: afterWord)
         XCTAssertEqual(InsertionSpacing.prefix(for: "World", after: wordMemory, now: afterWord), " ")
+        // Straight closing ASCII quotes must NOT suppress spacing before the next dictation.
+        let afterQuote = FieldSnapshot(characters: 13, selectionLocation: 13, selectionLength: 0)
+        let quoteMemory = InsertionMemory(inserted: "He said \"yes\"", after: afterQuote)
+        XCTAssertEqual(InsertionSpacing.prefix(for: "Next", after: quoteMemory, now: afterQuote), " ")
+        // Unambiguous curly opening quote still attaches.
+        let curlyMemory = InsertionMemory(inserted: "“", after: afterParen)
+        XCTAssertEqual(InsertionSpacing.prefix(for: "hello", after: curlyMemory, now: afterParen), "")
     }
 }

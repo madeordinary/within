@@ -34,10 +34,37 @@ struct HistoryStore {
         return target
     }
 
-    func shownInFinder() -> [URL] {
+    static func isSetAside(_ name: String) -> Bool {
+        name.hasPrefix("dictation-history.unreadable-") && name.hasSuffix(".json")
+    }
+    static func isStaging(_ name: String) -> Bool {
+        name.hasPrefix(".dictation-history-") && name.hasSuffix(".tmp")
+    }
+    func setAsideFiles() -> [URL] {
+        (try? matchingFiles(Self.isSetAside)) ?? []
+    }
+    func shownInFinder(setAside: Bool = false) -> [URL] {
         let manager = FileManager.default
+        if setAside { return setAsideFiles().filter { manager.fileExists(atPath: $0.path) } }
         if manager.fileExists(atPath: file.path) { return [file] }
+        let copies = setAsideFiles().filter { manager.fileExists(atPath: $0.path) }
+        if !copies.isEmpty { return copies }
         return manager.fileExists(atPath: directory.path) ? [directory] : []
+    }
+    private func matchingFiles(_ predicate: (String) -> Bool) throws -> [URL] {
+        let names: [String]
+        do { names = try FileManager.default.contentsOfDirectory(atPath: directory.path) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile { return [] }
+        return names.filter(predicate).sorted().map { directory.appendingPathComponent($0) }
+    }
+
+    /// Removes only set-aside unreadable copies, reporting the first failure if any cannot be removed.
+    func removeSetAsideFiles() throws {
+        var failure: Error?
+        for url in try matchingFiles(Self.isSetAside) {
+            do { try FileManager.default.removeItem(at: url) } catch { failure = failure ?? error }
+        }
+        if let failure { throw failure }
     }
 
     /// A staging file left by an exit mid-save holds a full earlier copy; it never outlives the next save, clear or launch.
@@ -78,10 +105,13 @@ struct HistoryStore {
         }
     }
 
-    /// Succeeds only when the file is gone: a folder that can't be read is a failure, not "nothing there".
+    /// Succeeds only when the history file, every set-aside copy, and every staging leftover are gone:
+    /// a folder that can't be read is a failure, not "nothing there".
     func removeAll() throws {
-        try removeLeftovers()
-        do { try FileManager.default.removeItem(at: file) }
-        catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {}
+        var failure: Error?
+        for url in try matchingFiles({ $0 == file.lastPathComponent || Self.isSetAside($0) || Self.isStaging($0) }) {
+            do { try FileManager.default.removeItem(at: url) } catch { failure = failure ?? error }
+        }
+        if let failure { throw failure }
     }
 }

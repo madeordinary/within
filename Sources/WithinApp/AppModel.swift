@@ -22,6 +22,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var modelVerified = false
     @Published private(set) var modelBusy = false
     @Published private(set) var modelDownloading = false
+    @Published private(set) var hasPartialModelDownload = false
     @Published private(set) var downloadProgress: Double = 0
     @Published private(set) var modelMessage = "Checking local model…"
     @Published private(set) var message = ""
@@ -108,6 +109,10 @@ final class AppModel: ObservableObject {
     }
     /// Explicit, user-triggered microphone level check (zero transcription, zero disk writes, auto-stops in 15 s).
     @Published private(set) var isTestingMicrophone = false
+    private var micTestOwnsCapture = false
+    private(set) var isQuitting = false
+    private(set) var deliveryInFlight = false
+    private var afterDelivery: [() -> Void] = []
     var micTestLevel: Float {
         get { meter.micTestLevel }
         set { meter.micTestLevel = newValue }
@@ -244,12 +249,13 @@ final class AppModel: ObservableObject {
 
     let manifest: ModelManifest
     let store: ModelStore
+    private let persistPreferences: Bool
     private let speech = LocalSpeech()
     private let capture = CaptureEngine()
     private lazy var shortcut = ShortcutManager()
     private var gesture = ShortcutGesture()
     private var shortcutActivationID: UUID?
-    private var shortcutDownAt: ContinuousClock.Instant?
+    private var shortcutDownAt: TimeInterval?
     private var shortcutRegistrationPending = false
     private var target: AccessibilityTarget?
     private var initialBlock: RecoveryReason? { didSet { updateTypingHint() } }
@@ -327,6 +333,8 @@ final class AppModel: ObservableObject {
     private(set) var historyUnsaved = false
     /// An existing history file couldn't be read; Within refuses to overwrite it until retried or explicitly set aside.
     @Published private(set) var historyUnreadable = false
+    /// Unreadable history copies set aside in the History folder so users can inspect or remove them explicitly.
+    @Published private(set) var historySetAsideCount = 0
     /// History was turned off, but removing the previously saved history file failed and still needs a retry.
     @Published private(set) var historyDeletionPending = false
     /// Notes with a pending debounced edit write not yet flushed to disk.
@@ -399,7 +407,8 @@ final class AppModel: ObservableObject {
     var pendingText: String { session.transcript ?? "" }
     var shortcutLabel: String { dictationShortcut.displayName }
     var canStart: Bool { phase == .ready && readyToRecord }
-    private var readyToRecord: Bool { !editingShortcut && !insertingLast && !workerBusy && modelInstalled && modelVerified && !modelBusy && microphoneAllowed && selectedInputAvailable }
+    private var readyToRecord: Bool { !isQuitting && !editingShortcut && !insertingLast && !workerBusy && modelInstalled && modelVerified && !modelBusy && microphoneAllowed && selectedInputAvailable }
+    var selectedInputChannelAvailable: Bool { microphoneChannel >= 0 && microphoneChannel < activeInputChannelCount }
     /// Words waiting for review can move to Earlier words so another dictation starts: not while Return is writing them,
     /// and not past the limit, when the review page opens as before.
     var canHoldPendingWords: Bool { phase == .recovery && !returning && heldWords.count < Self.heldWordsLimit && readyToRecord }
@@ -468,10 +477,11 @@ final class AppModel: ObservableObject {
         return hasActivePracticeSession && session.isCurrent(sessionID)
     }
 
-    /// `dictionaryFixture` is for native checks: nothing starts, and only the dictionary under `base` is read and saved.
-    init(manifest: ModelManifest, base: URL, preview: Bool = false, dictionaryFixture: Bool = false) {
+    /// `dictionaryFixture` / `historyFixtureRetention` are for native checks: nothing starts and UserDefaults are never modified.
+    init(manifest: ModelManifest, base: URL, preview: Bool = false, dictionaryFixture: Bool = false, historyFixtureRetention: HistoryRetention? = nil) {
         self.manifest = manifest
         previewMode = preview
+        persistPreferences = !preview && !dictionaryFixture && historyFixtureRetention == nil
         store = ModelStore(manifest: manifest, base: base)
         soundsEnabled = UserDefaults.standard.object(forKey: "soundsEnabled") as? Bool ?? true
         cleanupEnabled = UserDefaults.standard.bool(forKey: "cleanupEnabled")
@@ -505,6 +515,13 @@ final class AppModel: ObservableObject {
         observeMeetingWatcher()
         if preview { return }
         if dictionaryFixture { openDictionary(base); return }
+        if let historyFixtureRetention {
+            historyRetention = historyFixtureRetention
+            historyNeedsReconfirmation = false
+            historyStore = HistoryStore(directory: base.appendingPathComponent("History", isDirectory: true))
+            loadHistory()
+            return
+        }
         // Upkeep runs whatever the default says; only use of meetings waits for it.
         meetingsBase = base
         let upkeep = MeetingUpkeep.atLaunch(base: base, retention: meetingRetention, excludedFromBackup: !meetingBackups, now: Date())
@@ -514,14 +531,14 @@ final class AppModel: ObservableObject {
         if showsMeetingsSpace {
             meetings = MeetingController(speech: speech, host: self, store: meetingStore(base)) { [weak self] app in
                 guard let self else { return [] }
-                var sources: [MeetingAudioSource] = [MicrophoneSource(capture: capture) { [weak self] in self?.microphoneUID ?? "" }]
+                var sources: [MeetingAudioSource] = [MicrophoneSource(capture: capture, deviceUID: { [weak self] in self?.microphoneUID ?? "" }, channelIndex: { [weak self] in self?.microphoneChannel ?? 0 })]
                 if let app, #available(macOS 14.2, *) { sources.append(AppAudioSource(app: app)) }
                 return sources
             }
             observeMeetings()
             meetingWatcher = MeetingWatcher {
                 MeetingSourceAudit.audioClientReads += 1
-                return SystemOutput.audioClients()
+                return SystemOutput.audioClients() ?? []
             }
             observeMeetingWatcher()
             updateMeetingWatcher()
@@ -545,13 +562,14 @@ final class AppModel: ObservableObject {
         shortcut.activationMode = { [weak self] in self?.mode ?? .hold }
         shortcut.onDown = { [weak self] pressedAt in
             guard let self else { return }
-            shortcutDownAt = .now
+            // Preserve the initial event timestamp across repeats so hybrid timing reflects true key duration.
+            if shortcutDownAt == nil { shortcutDownAt = pressedAt }
             shortcutPressed(at: pressedAt)
         }
-        shortcut.onUp = { [weak self] in
+        shortcut.onUp = { [weak self] releasedAt in
             guard let self else { return }
             let heldLongEnough = dictationShortcut.isModifierOnly
-                || (shortcutDownAt.map { ContinuousClock.now >= $0.advanced(by: .milliseconds(250)) } ?? true)
+                || (shortcutDownAt.map { releasedAt - $0 >= 0.25 } ?? true)
             shortcutDownAt = nil
             let action = gesture.up(heldLongEnough: heldLongEnough)
             if action == .stop {
@@ -606,7 +624,8 @@ final class AppModel: ObservableObject {
             await speech.setIntegrityFailureHandler { [weak self] in await self?.invalidateModelVerification() }
             try? await store.cleanInterruptedDownloads()
             modelInstalled = await store.isInstalled()
-            modelMessage = modelInstalled ? "Preparing local speech…" : "One local model. No account."
+            hasPartialModelDownload = await store.hasPartialDownload()
+            modelMessage = modelInstalled ? "Preparing local speech…" : hasPartialModelDownload ? "Partial download saved on this Mac. Download again to resume, or clear it." : "One local model. No account."
             if modelInstalled {
                 modelBusy = true
                 do { try await speech.prepare(directory: store.directory, manifest: manifest); modelVerified = true; modelMessage = "Verified and ready · runs offline"; lastModelCheck = "passed" }
@@ -670,7 +689,9 @@ final class AppModel: ObservableObject {
         if devices != inputs { devices = inputs }
         let currentDefault = CaptureEngine.deviceInfo(forUID: "")
         if defaultInputDevice != currentDefault { defaultInputDevice = currentDefault }
-        if microphoneChannel >= activeInputChannelCount { microphoneChannel = 0 }
+        // If a muted output device reconnected, automatically restore sound instead of staying stuck muted.
+        if outputMuteRestorePending { restoreOutputIfNeeded() }
+        // Preserve the user's chosen channel across temporary disconnects rather than silently switching channels.
     }
 
     private func refreshCapturePermissions(mayRegisterShortcut: Bool) {
@@ -707,7 +728,7 @@ final class AppModel: ObservableObject {
     /// Starts an explicit, short in-memory input level test for the selected microphone and channel.
     /// Never transcribes or writes audio to disk, and automatically stops after 15 seconds.
     func startMicrophoneTest() {
-        guard !previewMode, !isTestingMicrophone, phase == .ready, !workerBusy, !isRecordingNote, !meetings.isOpen else { return }
+        guard !previewMode, !isQuitting, !isTestingMicrophone, phase == .ready, !workerBusy, !isRecordingNote, !meetings.isOpen else { return }
         refreshPermissions()
         guard microphoneAllowed else {
             micTestMessage = "Allow Microphone access first to test your input."
@@ -717,10 +738,15 @@ final class AppModel: ObservableObject {
             micTestMessage = "Your selected microphone is unavailable."
             announce(micTestMessage); return
         }
+        guard selectedInputChannelAvailable else {
+            micTestMessage = "Channel \(microphoneChannel + 1) isn’t available on this microphone. Choose an available channel."
+            announce(micTestMessage); return
+        }
         micTestMessage = ""
         do {
             let ring = try capture.start(deviceUID: microphoneUID, channelIndex: microphoneChannel, limits: .dictation)
-            isTestingMicrophone = true; micTestLevel = 0
+            micTestOwnsCapture = true
+            isTestingMicrophone = true; micTestLevel = 0; notify()
             announce("Microphone test started. Speak to check your level.")
             let started = ContinuousClock.now
             micTestTask = Task { [weak self] in
@@ -735,15 +761,21 @@ final class AppModel: ObservableObject {
             }
         } catch {
             capture.stop(reusingStoppedEngine: false)
+            micTestOwnsCapture = false
             micTestMessage = "Couldn’t start the selected microphone. Check your input and try again."
             announce(micTestMessage)
         }
     }
     func stopMicrophoneTest() {
-        guard isTestingMicrophone || micTestTask != nil else { return }
+        guard isTestingMicrophone || micTestTask != nil || micTestOwnsCapture else { return }
         micTestTask?.cancel(); micTestTask = nil
         isTestingMicrophone = false; micTestLevel = 0
-        if phase == .ready && !isRecordingNote && !meetings.isOpen { capture.stop() }
+        // Unconditionally stop the capture engine this test owns, independent of any competing UI phase.
+        if micTestOwnsCapture {
+            micTestOwnsCapture = false
+            capture.stop(reusingStoppedEngine: false)
+        }
+        notify()
     }
     /// Privacy & Security, where macOS lists System Audio Recording; Within can't read that permission.
     func openPrivacySettings() { if !previewMode { openSystemSettings("Privacy") } }
@@ -783,18 +815,48 @@ final class AppModel: ObservableObject {
                 await speech.acceptVerifiedInstall(proof)
                 try await speech.prepare(directory: store.directory, manifest: manifest)
                 modelVerified = true; modelMessage = "Verified and ready · runs offline"; lastModelCheck = "passed"
-            } catch is CancellationError { modelMessage = "Download canceled. Temporary files removed." }
-            catch ModelStoreError.insufficientSpace {
+            } catch is CancellationError {
+                modelInstalled = await store.isInstalled()
+                modelMessage = "Download canceled. Temporary files removed."
+            } catch ModelStoreError.insufficientSpace {
+                modelInstalled = await store.isInstalled()
                 modelMessage = "Not enough free disk space on this Mac to download the local speech model (about 632 MB needed)."
+            } catch is IntegrityError {
+                modelInstalled = await store.isInstalled()
+                modelMessage = "Downloaded model files failed integrity verification and were removed. Try downloading again."
+            } catch {
+                modelInstalled = await store.isInstalled()
+                modelMessage = Task.isCancelled ? "Download canceled. Temporary files removed." : modelInstalled ? "Model unavailable. Remove it and download a fresh copy." : "Download interrupted. Choose Download local model to resume where it left off."
             }
-            catch { modelMessage = Task.isCancelled ? "Download canceled. Temporary files removed." : modelInstalled ? "Model unavailable. Remove it and download a fresh copy." : "Download interrupted. Choose Download local model to resume where it left off." }
+            modelInstalled = await store.isInstalled()
+            hasPartialModelDownload = await store.hasPartialDownload()
             modelBusy = false; modelDownloading = false; modelTask = nil; notify()
         }
     }
     func cancelDownload() { modelTask?.cancel() }
+    func clearPartialModelDownload() {
+        guard !modelBusy, !modelInstalled else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await store.clearPartialDownload()
+                hasPartialModelDownload = false
+                modelMessage = "Partial download removed."
+            } catch {
+                modelMessage = "Partial download files couldn’t be removed."
+            }
+            notify()
+        }
+    }
     func completeSetup() {
         setupComplete = true
-        if !previewMode { UserDefaults.standard.set(true, forKey: "setupComplete") }
+        if !previewMode {
+            UserDefaults.standard.set(true, forKey: "setupComplete")
+            // Record the Step 5 paste choice once setup finishes so it's explicit on disk.
+            if UserDefaults.standard.object(forKey: Self.pasteFallbackKey) == nil {
+                UserDefaults.standard.set(compatibilityPaste, forKey: Self.pasteFallbackKey)
+            }
+        }
     }
     func invalidateModelVerification() {
         modelVerified = false
@@ -820,7 +882,7 @@ final class AppModel: ObservableObject {
 
     /// The dictation shortcut went down. Another capture refuses it with its own reason.
     func shortcutPressed(at eventUptime: TimeInterval? = nil, fromTap: Bool = false) {
-        guard !editingShortcut, !insertingLast else { return }
+        guard !isQuitting, !editingShortcut, !insertingLast else { return }
         guard !isRecordingNote else { refuseDictationDuringNote(); return }
         guard !meetings.isOpen else { refuseDictationDuringMeeting(); return }
         // A modifier tap in hybrid mode acts as toggle so a quick tap starts hands-free or stops an active session.
@@ -845,7 +907,7 @@ final class AppModel: ObservableObject {
     }
     func start(practice: Bool, fromShortcut: Bool = false, fromTap: Bool = false, eventUptime: TimeInterval? = nil) {
         stopMicrophoneTest()
-        guard !editingShortcut, !insertingLast else { return }
+        guard !isQuitting, !editingShortcut, !insertingLast else { return }
         guard !isRecordingNote else { refuseDictationDuringNote(); return }
         guard !meetings.isOpen else { refuseDictationDuringMeeting(); return }
         let requestedAt = ContinuousClock.now
@@ -889,7 +951,10 @@ final class AppModel: ObservableObject {
         if !holding { target?.stopObserving() }
         target = nil; initialBlock = nil; pendingCapture = nil; pasteWithoutField = nil; blockedAppName = nil; forcedRecovery = nil
         stoppedEarly = false
-        pasteChosenForSession = false; pasteWithoutFieldLeft = false; pasteWouldHelp = false; sessionPasteFallback = compatibilityPaste
+        // Before first-time setup completes, only use clipboard paste if the user explicitly configured it.
+        let pasteAuthorized = setupComplete || UserDefaults.standard.object(forKey: Self.pasteFallbackKey) != nil
+        pasteChosenForSession = false; pasteWithoutFieldLeft = false; pasteWouldHelp = false
+        sessionPasteFallback = compatibilityPaste && pasteAuthorized
         fromHoldShortcut = holdTrigger
         audioFlowing = false; inputVeryQuiet = false
         if !practice {
@@ -1147,7 +1212,7 @@ final class AppModel: ObservableObject {
                     if fromHoldShortcut {
                         // In hybrid chord mode, wait past the 250 ms tap threshold before polling as a missed hold release.
                         let readyForHoldWatchdog = mode == .hold || dictationShortcut.isModifierOnly
-                            || (shortcutDownAt.map { ContinuousClock.now >= $0.advanced(by: .milliseconds(250)) } ?? true)
+                            || (shortcutDownAt.map { ProcessInfo.processInfo.systemUptime - $0 >= 0.25 } ?? true)
                         if readyForHoldWatchdog {
                             let chord = shortcut.chordState(dictationShortcut)
                             if gesture.poll(chordHeld: shortcut.isHeld(dictationShortcut)) == .stop {
@@ -1181,34 +1246,39 @@ final class AppModel: ObservableObject {
             cancel(reason: isRecordingNote ? "Note recording canceled before it started." : "Canceled. Microphone off.", cause: cause); return
         }
         guard phase == .recording else { return }
+        // On normal user-initiated dictation stops, keep capture, safety pulse, and the live Recording indication
+        // active for 150 ms so final syllables in the hardware buffer land cleanly BEFORE announcing stopped or
+        // playing the stop cue. Any safety stop or cancel interrupts the tail immediately.
+        let useTail = !previewMode && !isRecordingNote && audioFlowing
+            && [.hotKeyRelease, .togglePress, .stopButton, .holdWatchdog].contains(cause)
+        if useTail {
+            guard trailingStopTask == nil else { return }
+            trailingStopTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(150))
+                guard let self, !Task.isCancelled else { return }
+                self.trailingStopTask = nil
+                guard self.phase == .recording, self.session.isCurrent(id) else { return }
+                self.completeStop(id: id, cause: cause, hardwareChord: hardwareChord)
+            }
+            return
+        }
+        trailingStopTask?.cancel(); trailingStopTask = nil
+        completeStop(id: id, cause: cause, hardwareChord: hardwareChord)
+    }
+    private func completeStop(id: UUID, cause: RecordingStopCause, hardwareChord: ShortcutChordState?) {
         stoppedEarly = [.audioStalled, .bufferOverflow, .durationLimit, .inputChanged].contains(cause)
         if !isRecordingNote { deliveryDiagnostics.begin(cause: cause) }
         pulse?.cancel(); pulse = nil; inputVeryQuiet = false
         let mutedForThisSession = outputMutedForSession
         if !isRecordingNote { recordStop(cause, hardwareChord: hardwareChord) }
+        // Stop the hardware BEFORE transitioning state, playing the stop cue, or announcing stopped so zero audio
+        // is ever captured after Within says recording ended.
+        capture.stop()
+        if !isRecordingNote { deliveryDiagnostics.mark(.captureStopped) }
+        restoreOutputIfNeeded()
         _ = session.stopped(id)
         if !mutedForThisSession { playCue(start: false) }
         level = 0; message = "Finishing on this Mac…"; notify(); announce("Recording stopped. Transcribing")
-        // On normal user-initiated dictation stops, keep capture open for 180 ms so final syllables still inside
-        // AVAudioInputNode's hardware buffer flush cleanly into the ring instead of clipping.
-        let useTail = !previewMode && !isRecordingNote && audioFlowing
-            && [.hotKeyRelease, .togglePress, .stopButton, .holdWatchdog].contains(cause)
-        if useTail {
-            trailingStopTask?.cancel()
-            trailingStopTask = Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(180))
-                guard let self, !Task.isCancelled else { return }
-                self.trailingStopTask = nil
-                self.capture.stop()
-                self.deliveryDiagnostics.mark(.captureStopped)
-                self.restoreOutputIfNeeded()
-            }
-        } else {
-            trailingStopTask?.cancel(); trailingStopTask = nil
-            capture.stop()
-            if !isRecordingNote { deliveryDiagnostics.mark(.captureStopped) }
-            restoreOutputIfNeeded()
-        }
     }
     func cancel() { cancel(cause: .cancelButton) }
     func cancel(cause: RecordingStopCause) {
@@ -1246,6 +1316,8 @@ final class AppModel: ObservableObject {
     @discardableResult private func deliver(_ result: DictionaryResult, id: UUID) async -> RecordingDeliveryOutcome {
         let text = result.text
         guard session.isCurrent(id), trial.begin(text: text) else { return .canceled }
+        deliveryInFlight = true
+        defer { finishDelivery() }
         // A short first dictation can end before a Chromium app's field appears: keep looking until the window closes.
         while forcedRecovery == nil, target == nil, let pending = pendingCapture, ContinuousClock.now < pending.deadline {
             if retryPendingCapture(duringRecording: false) {
@@ -1261,7 +1333,7 @@ final class AppModel: ObservableObject {
         }
         pendingCapture = nil
         var proven: InsertionMemory?
-        var pasted: (unconfirmed: Bool, memory: InsertionMemory?, clipboardRestored: Bool)?
+        var pasted: (unconfirmed: Bool, memory: InsertionMemory?, restoration: CompatibilityPaste.RestorationState)?
         // A lock or sleep during a slow write or the paste's wait: the words aren't kept in memory afterwards.
         let boundaryAtDelivery = boundaryCount
         let onRestoreFailed: @MainActor () -> Void = { [weak self] in
@@ -1269,6 +1341,7 @@ final class AppModel: ObservableObject {
             message = Self.clipboardNotRestored; notify(); announce(message)
         }
         // Each branch is chosen first and authorized inside it, so a refusal keeps its own reason.
+        // Delivery mode is chosen at capture and never silently switched to clipboard paste after transcription.
         if forcedRecovery != nil { trial.recover(.targetUnavailable) }
         else if target == nil, let destination = pasteWithoutField, let reason = initialBlock, PasteFallback.allowsPasteWithoutField(after: reason) {
             if trial.authorize(rechecked(evidence(for: destination))) {
@@ -1282,17 +1355,6 @@ final class AppModel: ObservableObject {
         }
         else if let initialBlock { trial.recover(initialBlock) }
         else if pasteChosenForSession, let target {
-            if trial.authorize(rechecked(target.evidence(forCompatibilityPaste: true))) {
-                let outcome = await CompatibilityPaste.perform(text: text, into: .init(target: target), continuing: continuation(for: target),
-                    stillCurrent: { self.session.isCurrent(id) }, sent: pasteWentOut, onRestoreFailed: onRestoreFailed)
-                pasteSending = false; notify()
-                guard session.isCurrent(id), !Task.isCancelled else { return .canceled }
-                pasted = apply(outcome); proven = pasted?.memory
-            }
-        }
-        else if let target, target.typesInstead, sessionPasteFallback,
-                (!AccessibilityTarget.typeable(text) || !AccessibilityTarget.plainKeyboardLayout) {
-            // Non-typeable text (e.g. multiline or CJK IME layout) in a typing app falls back to paste before any key is sent.
             if trial.authorize(rechecked(target.evidence(forCompatibilityPaste: true))) {
                 let outcome = await CompatibilityPaste.perform(text: text, into: .init(target: target), continuing: continuation(for: target),
                     stillCurrent: { self.session.isCurrent(id) }, sent: pasteWentOut, onRestoreFailed: onRestoreFailed)
@@ -1333,7 +1395,7 @@ final class AppModel: ObservableObject {
             let boundaryPassed = boundaryCount != boundaryAtDelivery
             remember(boundaryPassed ? nil : proven, in: target)
             session.finish(id); releaseTarget()
-            let note = pasted?.clipboardRestored == false ? Self.clipboardNotRestored : nil
+            let note = pasted?.restoration == .failed ? Self.clipboardNotRestored : nil
             message = unconfirmed ? Self.pastedMessage(app: app, changes: result.changes, note: note) : Self.insertedMessage(changes: result.changes, note: note)
             let verb = unconfirmed ? "pasted" : "inserted"
             if !boundaryPassed {
@@ -1586,22 +1648,23 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Maps a paste onto the trial. If zero apps read the staged clipboard item and the field didn't change,
-    /// treat it honestly as not accepted so the words go to review instead of vanishing behind a false "Pasted".
-    private func apply(_ outcome: CompatibilityPaste.Outcome) -> (unconfirmed: Bool, memory: InsertionMemory?, clipboardRestored: Bool) {
+    /// Maps a paste onto the trial. If zero apps read the staged clipboard item at or after Command-V and the field
+    /// didn't confirm, surface `.uncertainWrite` ("Check the field") because Command-V was already sent, keeping the
+    /// words available for review with a duplicate warning rather than falsely claiming "Pasted" or "Not inserted".
+    private func apply(_ outcome: CompatibilityPaste.Outcome) -> (unconfirmed: Bool, memory: InsertionMemory?, restoration: CompatibilityPaste.RestorationState) {
         switch outcome {
-        case .pasted(_, let confirmed, let readObserved, let memory, let restored):
+        case .pasted(_, let confirmed, let readObserved, let memory, let restoration):
             if !confirmed && !readObserved {
-                trial.writeNotApplied(.notAccepted)
-                let note = restored ? "" : " " + Self.clipboardNotRestored
-                forcedRecovery = "Within pressed Command-V, but the app didn’t read your words from the clipboard. Your words are here.\(note)"
-                return (false, nil, restored)
+                trial.completeWrite(confirmed: false)
+                let note = restoration == .failed ? " " + Self.clipboardNotRestored : ""
+                forcedRecovery = "Within pressed Command-V, but couldn’t see the app read your words. Check the field before using them again.\(note)"
+                return (true, nil, restoration)
             }
             trial.completeWrite(confirmed: true)
-            return (!confirmed, memory, restored)
+            return (!confirmed, memory, restoration)
         case .notSent(let reason, let detail):
             trial.writeNotApplied(reason); forcedRecovery = detail
-            return (false, nil, true)
+            return (false, nil, .restored)
         }
     }
 
@@ -1896,15 +1959,20 @@ final class AppModel: ObservableObject {
             let delivery: Delivery
             // A paste the field didn't confirm has gone, but may not have arrived: a newest dictation is labeled Pasted,
             // and words waiting for review stay there with a caution.
-            var pastedUnconfirmed = false, clipboardRestored = true, notSentDetail: String?
+            var pastedUnconfirmed = false, clipboardRestoreFailed = false, notSentDetail: String?
+            let onRestoreFailed: @MainActor () -> Void = { [weak self] in
+                guard let self else { return }
+                message = Self.clipboardNotRestored; notify(); announce(message)
+            }
             if let pasteDestination {
-                switch await CompatibilityPaste.perform(text: words, into: pasteDestination, continuing: continuing, stillCurrent: stillValid) {
-                case .pasted(let written, let confirmed, let readObserved, let memory, let restored):
-                    pastedUnconfirmed = !confirmed; clipboardRestored = restored
+                switch await CompatibilityPaste.perform(text: words, into: pasteDestination, continuing: continuing,
+                                                        stillCurrent: stillValid, onRestoreFailed: onRestoreFailed) {
+                case .pasted(let written, let confirmed, let readObserved, let memory, let restoration):
+                    pastedUnconfirmed = !confirmed; clipboardRestoreFailed = restoration == .failed
                     if !confirmed && !readObserved {
-                        let note = restored ? "" : " " + Self.clipboardNotRestored
-                        notSentDetail = "Within pressed Command-V, but the app didn’t read your words from the clipboard. Your words are here.\(note)"
-                        delivery = Delivery(outcome: .notApplied(.notAccepted), written: words)
+                        let note = clipboardRestoreFailed ? " " + Self.clipboardNotRestored : ""
+                        notSentDetail = "Within pressed Command-V, but couldn’t see the app read your words. Check the field before trying again.\(note)"
+                        delivery = Delivery(outcome: .uncertain, written: written)
                     } else {
                         delivery = Delivery(outcome: confirmed || pendingID == nil ? .confirmed : .uncertain, written: written, memory: memory)
                     }
@@ -1919,9 +1987,9 @@ final class AppModel: ObservableObject {
             let place: HistoryOutcome = pastedUnconfirmed ? .pasted : .inserted
             let appName = target?.capturedAppName ?? Self.shownName(of: destinationApp)
             let app = appName ?? "the app in front"
-            let caution = pastedUnconfirmed
+            let caution = notSentDetail ?? (pastedUnconfirmed
                 ? "Within pasted these words into \(app) but couldn’t see them arrive. They may already be there, so check before using them again."
-                : "Within couldn’t confirm these words arrived in \(app). They may already be there, so check before using them again."
+                : "Within couldn’t confirm these words arrived in \(app). They may already be there, so check before using them again.")
             // A lock or sleep during the write: what was written still resolves the waiting words, but nothing is
             // remembered, shown or announced afterwards.
             let boundaryPassed = insertLastEpoch != epoch
@@ -1950,7 +2018,7 @@ final class AppModel: ObservableObject {
                         setRecentDictation(words, sessionID: id, app: appName, outcome: place)
                     }
                 }
-                let note = clipboardRestored ? "" : " " + Self.clipboardNotRestored
+                let note = clipboardRestoreFailed ? " " + Self.clipboardNotRestored : ""
                 if pastedUnconfirmed {
                     message = "Pasted into \(app).\(note)"; announce("Last dictation pasted.\(note)"); flashOutcome(.pasted)
                 } else {
@@ -1958,9 +2026,9 @@ final class AppModel: ObservableObject {
                 }
             case .uncertain:
                 lastInsertion = nil
-                message = pastedUnconfirmed ? "Within pasted into \(app) but couldn’t see the words arrive. Check the field before trying again."
-                    : "Within couldn’t confirm the words arrived in \(app). Check the field before trying again."
-                if !clipboardRestored { message += " " + Self.clipboardNotRestored }
+                message = notSentDetail ?? (pastedUnconfirmed ? "Within pasted into \(app) but couldn’t see the words arrive. Check the field before trying again."
+                    : "Within couldn’t confirm the words arrived in \(app). Check the field before trying again.")
+                if clipboardRestoreFailed, !message.contains(Self.clipboardNotRestored) { message += " " + Self.clipboardNotRestored }
                 if let id = pendingID, session.isCurrent(id), phase == .recovery {
                     trial.recover(.uncertainWrite); recoveryReason = .uncertainWrite
                     recoveryDetail = caution
@@ -2262,32 +2330,42 @@ final class AppModel: ObservableObject {
         set { if let newValue, let data = try? JSONEncoder().encode(newValue) { UserDefaults.standard.set(data, forKey: "outputMuteRecord") } else { UserDefaults.standard.removeObject(forKey: "outputMuteRecord") } }
     }
     /// Silences the default output only if another app is playing and no other app is using a microphone.
+    /// If the process list cannot be read, skips muting conservatively.
     private func muteOutputIfNeeded() {
         guard !previewMode, muteOutputWhileDictating, outputMuteRecord == nil,
               let device = SystemOutput.defaultOutputDevice(), SystemOutput.canMute(device),
               let uid = SystemOutput.uid(of: device), let muted = SystemOutput.isMuted(device),
-              OutputMutePolicy.shouldMute(enabled: true, clients: SystemOutput.audioClients(), selfBundleID: selfBundleID, deviceAlreadyMuted: muted) else { return }
-        // Record before muting so a crash between the two still leaves a recovery path.
+              let clients = SystemOutput.audioClients(),
+              OutputMutePolicy.shouldMute(enabled: true, clients: clients, selfBundleID: selfBundleID, deviceAlreadyMuted: muted) else { return }
+        // Record before muting so a crash or lagging CoreAudio readback still leaves a recovery path.
         outputMuteRecord = OutputMuteRecord(deviceUID: uid, mutedAt: Date())
-        if SystemOutput.setMuted(device, true) {
+        switch SystemOutput.setMutedDetailed(device, true) {
+        case .confirmed, .unconfirmed:
             outputMutedForSession = true
             outputMuteRestorePending = false
-        } else {
+        case .failed:
             outputMuteRecord = nil
             outputMutedForSession = false
         }
     }
-    /// Unmutes the device Within muted (even if the default output changed), unless the user already did.
-    /// Keeps the recovery record if the device is temporarily absent or refuses to unmute.
-    private func restoreOutputIfNeeded() {
+    /// Unmutes the device Within muted (even if the default output changed), unless the user already did
+    /// or automatic recovery authority expired. Keeps the recovery record if the device is absent or unconfirmed.
+    private func restoreOutputIfNeeded(manual: Bool = false) {
         outputMutedForSession = false
         guard !previewMode, let record = outputMuteRecord else { return }
+        let now = Date()
+        if !manual {
+            let age = now.timeIntervalSince(record.mutedAt)
+            guard age >= 0 && age < OutputMutePolicy.recoveryWindow else {
+                outputMuteRecord = nil; outputMuteRestorePending = false; return
+            }
+        }
         guard let device = SystemOutput.device(forUID: record.deviceUID),
               let stillMuted = SystemOutput.isMuted(device) else {
             outputMuteRestorePending = true
             return
         }
-        if OutputMutePolicy.shouldRestore(record: record, deviceStillMuted: stillMuted) {
+        if OutputMutePolicy.shouldRestore(record: record, deviceStillMuted: stillMuted, now: manual ? nil : now) {
             if SystemOutput.setMuted(device, false) {
                 outputMuteRecord = nil
                 outputMuteRestorePending = false
@@ -2301,7 +2379,7 @@ final class AppModel: ObservableObject {
         }
     }
     func retryRestoreOutput() {
-        restoreOutputIfNeeded()
+        restoreOutputIfNeeded(manual: true)
         announce(outputMuteRestorePending ? "Your sound device couldn’t be unmuted yet." : "Sound restored")
     }
     private func recoverOutputMuteAtLaunch() {
@@ -2435,7 +2513,8 @@ final class AppModel: ObservableObject {
     private var meetingApp: MeetingApp? { includeZoomSound && meetingAppSoundSupported ? .zoom : nil }
     /// Setup's Start meeting: a new meeting with the sources chosen there, saved before anything starts.
     @discardableResult func startMeeting(title: String, acknowledged: Bool) -> Bool {
-        guard showsMeetingsSpace, !meetings.isOpen else { return false }
+        stopMicrophoneTest()
+        guard showsMeetingsSpace, !isQuitting, !meetings.isOpen else { return false }
         keepShownMeetingInLibrary()
         guard meetings.start(title: title, app: meetingApp, acknowledged: acknowledged) else { return false }
         meetingSetupFailure = nil; showingOriginalTranscription = false
@@ -2447,13 +2526,16 @@ final class AppModel: ObservableObject {
     var meetingContinueApp: MeetingApp? { meetings.meeting?.includesAppSound == true ? meetingApp : nil }
     /// "Continue this meeting" on the shown one, with its own acknowledgment and the sources chosen for it.
     @discardableResult func continueMeeting(acknowledged: Bool) -> Bool {
-        guard showsMeetingsSpace, let id = meetings.meeting?.id,
+        stopMicrophoneTest()
+        guard showsMeetingsSpace, !isQuitting, let id = meetings.meeting?.id,
               meetings.continueMeeting(app: meetingContinueApp, acknowledged: acknowledged) else { return false }
         meetingsToReview.remove(id); meetingsFocusRequest = .notes
         return true
     }
     @discardableResult func resumeMeeting(acknowledged: Bool, microphoneOnly: Bool = false) -> Bool {
-        meetings.resume(acknowledged: acknowledged, microphoneOnly: microphoneOnly)
+        stopMicrophoneTest()
+        guard !isQuitting else { return false }
+        return meetings.resume(acknowledged: acknowledged, microphoneOnly: microphoneOnly)
     }
     /// Stops capture, drains and saves; focus then goes to Export.
     @discardableResult func finishMeeting() async -> Bool {
@@ -2897,14 +2979,17 @@ final class AppModel: ObservableObject {
         UserDefaults.standard.set(enabled, forKey: "automaticUpdateChecks")
         runAutomaticUpdateCheckIfDue()
     }
-    func checkForUpdates() {
+    func checkForUpdates(automatic: Bool = false) {
         guard !previewMode, !checkingForUpdates else { return }
         checkingForUpdates = true
+        // Automatic checks record their attempt timestamp immediately so a network/HTTP error honors the
+        // weekly consent instead of retrying hourly. Manual checks can always be retried on demand.
+        if automatic { UserDefaults.standard.set(Date(), forKey: "lastUpdateCheck") }
         Task { [weak self] in
             guard let self else { return }
             let result = await UpdateChecker.check(currentBuild: currentBuild)
             checkingForUpdates = false
-            // Don't overwrite a known available update or trigger a 7-day backoff when offline.
+            // Don't overwrite a known available update when offline or unavailable.
             if result == .unavailable {
                 if case .available = updateResult { /* keep known available release visible */ }
                 else { updateResult = .unavailable }
@@ -2912,13 +2997,13 @@ final class AppModel: ObservableObject {
                 updateResult = result
                 UserDefaults.standard.set(Date(), forKey: "lastUpdateCheck")
             }
-            announce(updateSummary)
+            if !automatic { announce(updateSummary) }
         }
     }
     private func runAutomaticUpdateCheckIfDue() {
         let last = UserDefaults.standard.object(forKey: "lastUpdateCheck") as? Date
         guard UpdateCheck.automaticCheckDue(enabled: automaticUpdateChecks, lastCheck: last, now: Date()) else { return }
-        checkForUpdates()
+        checkForUpdates(automatic: true)
     }
     var updateSummary: String {
         switch updateResult {
@@ -2959,8 +3044,11 @@ final class AppModel: ObservableObject {
     /// While recording, an edit save keeps the confirmed live words so it never undoes a checkpoint.
     @discardableResult private func persistEdited(_ note: Note) -> Bool {
         var copy = note
-        if recordingNoteID == note.id, !liveConfirmed.isEmpty { copy.body = NoteText.appending(liveConfirmed, to: note.body) }
-        return persistNote(copy)
+        let includesLive = recordingNoteID == note.id && !liveConfirmed.isEmpty
+        if includesLive { copy.body = NoteText.appending(liveConfirmed, to: note.body) }
+        let saved = persistNote(copy)
+        if saved && includesLive { noteCheckpointed = true }
+        return saved
     }
     func flushNoteEdits() {
         for (id, task) in noteSaveTasks {
@@ -3036,7 +3124,7 @@ final class AppModel: ObservableObject {
     /// and a disk checkpoint including confirmed live text is written every ten seconds.
     func startNoteRecording(_ noteID: UUID) {
         stopMicrophoneTest()
-        guard !editingShortcut, !insertingLast, !isRecordingNote, notes.contains(where: { $0.id == noteID }) else { return }
+        guard !isQuitting, !editingShortcut, !insertingLast, !isRecordingNote, notes.contains(where: { $0.id == noteID }) else { return }
         guard !meetings.isOpen else { notesMessage = Self.meetingNoteRefusal; announce(notesMessage); return }
         clearPillOutcome()
         // The full refresh keeps the device list current, so an unplugged microphone is named before Record fails.
@@ -3174,7 +3262,7 @@ final class AppModel: ObservableObject {
     /// Records that the current history choice was made or confirmed by the person; the one-time question goes away.
     func confirmHistoryChoice() {
         historyNeedsReconfirmation = false
-        if !previewMode { UserDefaults.standard.set(true, forKey: "historyChoiceConfirmed") }
+        if persistPreferences { UserDefaults.standard.set(true, forKey: "historyChoiceConfirmed") }
     }
     /// Setup shows History as Off until a period is picked. Finishing it records that Off when nothing was ever chosen,
     /// so Home doesn't ask again. A history file an earlier install left behind is never removed this way:
@@ -3197,21 +3285,23 @@ final class AppModel: ObservableObject {
             history = stored; return true
         }
     }
-    /// Does nothing when a history file an earlier install left can't be read: a first choice must never replace it.
+    /// Does nothing when a history file an earlier install left can't be read, or while the active history file is
+    /// unreadable: choosing a retention (including Off) must never silently delete an unreadable file.
     func chooseHistoryRetention(_ retention: HistoryRetention) {
-        guard prepareFirstHistoryChoice() else {
+        guard !historyUnreadable, prepareFirstHistoryChoice() else {
             historyMessage = Self.unreadableHistory; announce(historyMessage); return
         }
         confirmHistoryChoice()
         historyRetention = retention
         if retention == .off { clearLastDictationChange(); clearRecentDictation(); historyRemovalEpoch &+= 1 }
-        if !previewMode { UserDefaults.standard.set(retention.rawValue, forKey: "historyRetention") }
+        if persistPreferences { UserDefaults.standard.set(retention.rawValue, forKey: "historyRetention") }
         if retention == .off {
             history = []
             if !previewMode, let historyStore {
                 do {
                     try historyStore.save([])
                     historyMessage = ""; historyUnsaved = false; historyDeletionPending = false; historyUnreadable = false
+                    refreshHistorySetAsideCount()
                     updateInstaller?.resumeIfReady()
                 } catch {
                     historyUnsaved = true; historyDeletionPending = true
@@ -3235,10 +3325,12 @@ final class AppModel: ObservableObject {
         history = pruned; persistHistory()
     }
     func retryDeletingHistory() {
+        guard !historyUnreadable else { return }
         guard !previewMode, let historyStore else { historyDeletionPending = false; historyUnsaved = false; return }
         do {
             try historyStore.save([])
             historyMessage = ""; historyUnsaved = false; historyDeletionPending = false; historyUnreadable = false
+            refreshHistorySetAsideCount()
             updateInstaller?.resumeIfReady()
             announce("Saved history removed")
         } catch {
@@ -3253,6 +3345,7 @@ final class AppModel: ObservableObject {
         announce(historyUnreadable ? historyMessage : "History loaded")
     }
     /// Sets the unreadable history file aside under a unique owner-only name in the same folder and starts empty.
+    /// Set-aside copies remain visible in History so they can be inspected or explicitly removed (and Clear history removes them too).
     func startFreshHistory() {
         guard historyUnreadable else { return }
         if !previewMode, let historyStore {
@@ -3262,12 +3355,31 @@ final class AppModel: ObservableObject {
                 announce(historyMessage); return
             }
         }
-        historyUnreadable = false; historyUnsaved = false; history = []; historyMessage = ""
+        historyUnreadable = false; historyUnsaved = false; history = []
+        refreshHistorySetAsideCount()
+        historyMessage = "Started a fresh history. The unreadable copy was kept in your History folder until you delete it or clear history."
         updateInstaller?.resumeIfReady()
         announce("Started a fresh history")
     }
-    func showHistoryInFinder() {
-        guard !previewMode, let urls = historyStore?.shownInFinder(), !urls.isEmpty else { return }
+    func removeUnreadableHistoryCopies() {
+        guard !previewMode, let historyStore else { historySetAsideCount = 0; return }
+        do {
+            try historyStore.removeSetAsideFiles()
+            refreshHistorySetAsideCount()
+            historyMessage = "Removed unreadable history copies."
+            announce(historyMessage)
+        } catch {
+            refreshHistorySetAsideCount()
+            historyMessage = "Unreadable history copies couldn’t be removed from this Mac. Check the folder in Finder."
+            announce(historyMessage)
+        }
+    }
+    private func refreshHistorySetAsideCount() {
+        guard !previewMode, let historyStore else { return }
+        historySetAsideCount = historyStore.setAsideFiles().count
+    }
+    func showHistoryInFinder(setAside: Bool = false) {
+        guard !previewMode, let urls = historyStore?.shownInFinder(setAside: setAside), !urls.isEmpty else { return }
         NSWorkspace.shared.activateFileViewerSelecting(urls)
     }
     /// Delete and Clear write the file first, so a failed write leaves the entry both on screen and on disk.
@@ -3280,13 +3392,16 @@ final class AppModel: ObservableObject {
         if historyDeletionPending { retryDeletingHistory(); return }
         guard !historyUnreadable else { return }
         guard writeHistory([]) else { return }
+        refreshHistorySetAsideCount()
         clearLastDictationChange(); clearRecentDictation(); historyRemovalEpoch &+= 1; announce("History cleared")
     }
     /// Writes `entries` and only then shows them; false, with nothing changed, when the write fails.
     private func writeHistory(_ entries: [HistoryEntry]) -> Bool {
+        guard !historyUnreadable else { return false }
         if !previewMode, let historyStore {
             do {
                 try historyStore.save(entries); historyMessage = ""; historyUnsaved = false; historyDeletionPending = false
+                refreshHistorySetAsideCount()
                 updateInstaller?.resumeIfReady()
             } catch { historyMessage = "History couldn’t be changed on this Mac. Nothing was removed."; announce(historyMessage); return false }
         }
@@ -3302,13 +3417,14 @@ final class AppModel: ObservableObject {
         // Without an explicit choice, the history file is neither read nor changed.
         // Leftover staging files go even before a choice: they aren't the history file, and may hold old words.
         try? historyStore?.removeLeftovers()
+        refreshHistorySetAsideCount()
         guard let historyStore, let retention = historyRetention else { return }
         do {
             let stored = try historyStore.load()
             historyUnreadable = false
             history = HistoryPolicy.prune(stored, now: Date(), retention: retention)
-            if retention == .off, !stored.isEmpty {
-                do { try historyStore.save([]); historyDeletionPending = false; historyUnsaved = false; historyMessage = "" }
+            if retention == .off, !stored.isEmpty || historySetAsideCount > 0 {
+                do { try historyStore.save([]); historyDeletionPending = false; historyUnsaved = false; historyMessage = ""; refreshHistorySetAsideCount() }
                 catch {
                     historyDeletionPending = true; historyUnsaved = true
                     historyMessage = "History is off, but previously saved dictations couldn’t be removed from this Mac yet. Try again."
@@ -3324,7 +3440,8 @@ final class AppModel: ObservableObject {
         }
     }
     private func persistHistory() {
-        guard !historyUnreadable else { historyUnsaved = true; return }
+        // Never touch disk or flip `historyUnsaved` while the existing file is unreadable.
+        guard !historyUnreadable else { return }
         guard !previewMode, let historyStore else { return }
         do {
             try historyStore.save(history); historyMessage = ""; historyUnsaved = false; historyDeletionPending = false
@@ -3336,7 +3453,7 @@ final class AppModel: ObservableObject {
     /// isn't saved.
     func recordHistory(_ text: String, practice: Bool, app: String? = nil, outcome: HistoryOutcome? = nil, dictation: UUID? = nil) {
         guard !practice, let retention = historyRetention, retention.keepsHistory else { return }
-        guard !historyUnreadable else { historyUnsaved = true; return }
+        guard !historyUnreadable else { return }
         // A 7-day choice an untouched earlier setup made, not yet confirmed, keeps working as it did: no app names, and
         // nothing saved before an explicit action.
         if historyNeedsReconfirmation && outcome == .review { return }
@@ -3347,14 +3464,15 @@ final class AppModel: ObservableObject {
     /// Copy or Return on words review kept: updates their entry in place, or adds one if there's none.
     private func resolveHistory(_ dictation: UUID, to outcome: HistoryOutcome, text: String, app: String?, practice: Bool) {
         guard !practice, let retention = historyRetention, retention.keepsHistory else { return }
-        guard !historyUnreadable else { historyUnsaved = true; return }
+        guard !historyUnreadable else { return }
         history = HistoryPolicy.resolving(dictation, to: outcome, text: text, app: historyNeedsReconfirmation ? nil : app, at: Date(),
                                           in: history, retention: retention)
         persistHistory()
     }
     /// Removes the entry review kept for a dictation, writing the file first: false, and nothing changed, if it can't.
-    /// When an earlier write failed, the file is rewritten even if this dictation's entry is already gone from memory.
+    /// When the existing file is unreadable, leaves disk untouched and returns true so in-memory review words can still discard.
     @discardableResult func forgetReview(of dictation: UUID) -> Bool {
+        guard !historyUnreadable else { return true }
         let kept = HistoryPolicy.removingReview(of: dictation, from: history)
         guard kept.count != history.count || historyUnsaved else { return true }
         if !previewMode, let historyStore {
@@ -3899,7 +4017,33 @@ final class AppModel: ObservableObject {
         segments: [MeetingSegment(source: .others, offset: 12, text: "Thanks for joining, everyone."),
                    MeetingSegment(source: .you, offset: 20, text: "Happy to be here.")],
         stretches: [MeetingStretch(start: 0, sources: [.you, .others])])
+    func beginQuitting() {
+        isQuitting = true
+        stopMicrophoneTest()
+    }
+    /// Stops any active audio hardware immediately when a deferred quit is waiting for paste restoration,
+    /// without discarding in-flight delivery accounting.
+    func stopCaptureForQuit() {
+        stopMicrophoneTest()
+        trailingStopTask?.cancel(); trailingStopTask = nil
+        capture.stop(reusingStoppedEngine: false)
+        pulse?.cancel(); pulse = nil
+        if !deliveryIrreversible, isActive || isRecordingNote {
+            worker?.cancel()
+            restoreOutputIfNeeded()
+        }
+    }
+    func whenDeliveryFinished(_ action: @escaping () -> Void) {
+        if !deliveryInFlight { action() } else { afterDelivery.append(action) }
+    }
+    private func finishDelivery() {
+        deliveryInFlight = false
+        let waiting = afterDelivery; afterDelivery = []
+        guard !waiting.isEmpty else { return }
+        Task { @MainActor in waiting.forEach { $0() } }
+    }
     func shutdown() {
+        isQuitting = true
         stopMicrophoneTest()
         unlockWarmup?.cancel(); unlockWarmup = nil
         memoryWarningUnloadTask?.cancel(); memoryWarningUnloadTask = nil
@@ -3935,6 +4079,8 @@ extension AppModel: MeetingHost {
         return meetingReadinessRefusal
     }
     fileprivate var meetingCaptureHolder: String? {
+        if isQuitting { return "Within is quitting." }
+        if isTestingMicrophone { return "Stop the microphone test first." }
         if isRecordingNote { return "Stop your note recording to start meeting notes." }
         if phase == .preparing || phase == .recording || phase == .transcribing { return "Finish dictating to start meeting notes." }
         if phase == .recovery { return "Review your pending dictation first." }
@@ -3948,7 +4094,8 @@ extension AppModel: MeetingHost {
     }
 
     func claimCapture() -> UUID? {
-        guard !workerBusy, !modelBusy, let id = session.begin() else { return nil }
+        stopMicrophoneTest()
+        guard !isQuitting, !workerBusy, !modelBusy, let id = session.begin() else { return nil }
         meetingWatcher.captureStarted()
         // As for a note: no practice session, destination or hold gesture belongs to a meeting.
         isPracticeSession = false

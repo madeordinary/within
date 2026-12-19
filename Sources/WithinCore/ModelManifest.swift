@@ -65,6 +65,13 @@ public struct ModelVerificationCache {
         manifest = proof.manifest; snapshot = proof.snapshot; verifiedAt = proof.verifiedAt
     }
 
+    /// True if current on-disk metadata still matches the cached proof AND the proof has not expired.
+    public func isValid(_ proposedManifest: ModelManifest, at root: URL, now: ContinuousClock.Instant = .now) throws -> Bool {
+        guard manifest == proposedManifest, let snapshot, let verifiedAt,
+              now >= verifiedAt, verifiedAt.duration(to: now) < maximumAge else { return false }
+        return try ModelIntegrity.snapshot(proposedManifest, at: root) == snapshot
+    }
+
     /// True if current on-disk metadata (inode, size, mode, mtime, ctime) still matches the cached proof.
     public func metadataMatches(_ proposedManifest: ModelManifest, at root: URL) throws -> Bool {
         guard manifest == proposedManifest, let snapshot else { return false }
@@ -133,14 +140,6 @@ public enum ModelIntegrity {
                                       now: ContinuousClock.Instant = .now) throws -> VerifiedModelProof {
         let verified = try verifiedSnapshot(manifest, at: proposedRoot)
         return VerifiedModelProof(manifest: manifest, snapshot: verified, verifiedAt: now)
-    }
-
-    /// Builds a proof from a freshly downloaded and individually hashed staging directory after moving it into place.
-    /// Verifies directory structure, permissions, and exact file sizes without re-reading all 632 MB from disk.
-    public static func snapshotProof(_ manifest: ModelManifest, at proposedRoot: URL,
-                                     now: ContinuousClock.Instant = .now) throws -> VerifiedModelProof {
-        let current = try snapshot(manifest, at: proposedRoot)
-        return VerifiedModelProof(manifest: manifest, snapshot: current, verifiedAt: now)
     }
 
     fileprivate static func verifiedSnapshot(_ manifest: ModelManifest, at root: URL) throws -> ModelFileSnapshot {

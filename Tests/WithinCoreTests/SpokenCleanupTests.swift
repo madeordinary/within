@@ -247,6 +247,9 @@ final class SpokenCleanupTests: XCTestCase {
         ("Thanks April, sorry, May.", "Thanks April, sorry, May."),
         ("Set it to -5, actually 6.", "Set it to -5, actually 6."),
         ("The board is 12\" wide. Um, send it.", "The board is 12\" wide. Send it."),
+        ("Meet at 5 p.m. Bring tea. Scratch that, bring coffee.", "Meet at 5 p.m. Bring coffee."),
+        ("Meet at 5 p.m. on Tuesday. Scratch that, on Wednesday.", "On Wednesday."),
+        ("Call May, actually June. 5 people came.", "Call May, actually June. 5 people came."),
         ("", ""),
     ]
 

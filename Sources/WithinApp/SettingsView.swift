@@ -15,18 +15,24 @@ struct MicrophoneControls: View {
                     if !model.microphoneUID.isEmpty && !model.selectedInputAvailable {
                         Text("Selected microphone unavailable").tag(model.microphoneUID)
                     }
-                }.disabled(model.workerBusy || model.phase != .ready)
+                }.disabled(model.workerBusy || model.phase != .ready || model.isTestingMicrophone)
                 Button(action: model.refreshPermissions) {
                     Image(systemName: "arrow.clockwise")
-                }.help("Refresh microphones and permissions")
+                }.disabled(model.isTestingMicrophone)
+                    .help("Refresh microphones and permissions")
                     .accessibilityLabel("Refresh microphones and permissions")
             }
-            if model.activeInputChannelCount > 1 {
+            if model.activeInputChannelCount > 1 || !model.selectedInputChannelAvailable {
                 Picker("Input channel", selection: $model.microphoneChannel) {
-                    ForEach(0..<model.activeInputChannelCount, id: \.self) { ch in
-                        Text("Channel \(ch + 1)").tag(ch)
+                    ForEach(0..<max(model.activeInputChannelCount, model.microphoneChannel + 1), id: \.self) { ch in
+                        Text(ch < model.activeInputChannelCount ? "Channel \(ch + 1)" : "Channel \(ch + 1) (unavailable)").tag(ch)
                     }
-                }.disabled(model.workerBusy || model.phase != .ready)
+                }.disabled(model.workerBusy || model.phase != .ready || model.isTestingMicrophone)
+            }
+            if model.selectedInputAvailable && !model.selectedInputChannelAvailable {
+                Label("Channel \(model.microphoneChannel + 1) isn’t available on this microphone. Choose an available channel before dictating.", systemImage: "exclamationmark.triangle")
+                    .font(.system(size: 11)).foregroundStyle(Palette.warning)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if model.activeInputIsBluetooth {
                 HStack(alignment: .top, spacing: 10) {
@@ -35,7 +41,7 @@ struct MicrophoneControls: View {
                         .fixedSize(horizontal: false, vertical: true)
                     if let builtIn = model.builtInInputDevice {
                         Button("Use \(builtIn.name)") { model.useBuiltInMicrophone() }.quietAction()
-                            .disabled(model.workerBusy || model.phase != .ready)
+                            .disabled(model.workerBusy || model.phase != .ready || model.isTestingMicrophone)
                     }
                 }
             }
@@ -332,7 +338,7 @@ final class ShortcutCaptureNSView: NSView {
         if released { sawKey = false; modifierCandidate = nil; invalidCombination = false }
     }
     override func flagsChanged(with event: NSEvent) {
-        unseen.received(event.keyCode, down: ShortcutManager.modifierIsDown(keyCode: event.keyCode, eventFlags: event.modifierFlags.rawValue))
+        unseen.received(event.keyCode, down: ShortcutManager.modifierIsDown(keyCode: event.keyCode, eventFlags: event.modifierFlags.rawValue, eventKeyCode: event.keyCode))
         if event.keyCode == warningKey {
             // The key arrived after all, so the warning no longer applies.
             warningKey = nil; reportedUnseen = nil
@@ -351,7 +357,7 @@ final class ShortcutCaptureNSView: NSView {
         if !sawKey {
             if flags != 0, DictationShortcut.modifierName(for: event.keyCode) != nil {
                 let held: [UInt16] = [54, 55, 56, 60, 58, 61, 59, 62].filter {
-                    ShortcutManager.modifierIsDown(keyCode: $0, eventFlags: event.modifierFlags.rawValue)
+                    ShortcutManager.modifierIsDown(keyCode: $0, eventFlags: event.modifierFlags.rawValue, eventKeyCode: event.keyCode)
                 }
                 if held.count == 1 && modifierCandidate == nil && !invalidCombination {
                     modifierCandidate = event.keyCode
@@ -518,7 +524,7 @@ struct SettingsView: View {
             case "About":
                 Brand()
                 Text("A little more room to think.").font(Typography.display(24))
-                Text("Within, by Made Ordinary\nEngineering preview · \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "development") (build \(model.currentBuild))")
+                Text("Within, by Made Ordinary\nEngineering preview · \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "development")\(model.currentBuild > 0 ? " (build \(model.currentBuild))" : "")")
                     .font(.system(size: 13)).foregroundStyle(Palette.secondary)
                 Text("A free, open-source Mac app for local English dictation. This engineering preview is still being tested across apps, accessibility settings and supported Macs.")
                     .font(.system(size: 12)).foregroundStyle(Palette.secondary)
@@ -625,6 +631,12 @@ struct SettingsView: View {
             if model.historyNeedsReconfirmation, retention == .week { model.confirmHistoryChoice(); model.announce("History kept for 7 days") }
             return
         }
+        // An existing history file that can't be read isn't empty: refuse retention changes (including Off) until
+        // the user retries or explicitly sets it aside on the History page.
+        if model.historyUnreadable {
+            historyUnreadable = true
+            model.announce(AppModel.unreadableHistory); return
+        }
         // A file an earlier install left that can't be read isn't empty: nothing is chosen, so nothing in it is replaced.
         historyUnreadable = !model.prepareFirstHistoryChoice()
         if historyUnreadable { model.announce("Within couldn’t read your earlier history. Nothing changed."); return }
@@ -706,7 +718,7 @@ struct UpdatesPanel: View {
                 }
                 Spacer(minLength: 8)
                 if model.checkingForUpdates { ProgressView().controlSize(.small).accessibilityLabel("Checking for updates") }
-                Button("Check for Updates", action: model.checkForUpdates).quietAction().disabled(model.checkingForUpdates)
+                Button("Check for Updates") { model.checkForUpdates() }.quietAction().disabled(model.checkingForUpdates)
             }
             if let release = model.availableUpdate {
                 let notes = UpdateCheck.displayNotes(release.notes)

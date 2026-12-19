@@ -148,6 +148,13 @@ final class WorkflowTests: XCTestCase {
         for i in 0..<4800 { wordBuf[i] = 0.01 }
         wordBuf.withUnsafeBufferPointer { _ = shortWord.push($0.baseAddress!, count: 48_000) }
         XCTAssertTrue(shortWord.heardSound(sampleRate: rate))
+        // Steady very-quiet distant speech (-64 dBFS, rms=0.00063 -> energy=4e-7 >= 2e-7, audibleSamples=0) still passes.
+        let quietVoice = AudioRing(capacity: 48_000, sampleLimit: 48_000, sampleRate: rate)
+        let quietBuf = [Float](repeating: 0.00063, count: 48_000)
+        quietBuf.withUnsafeBufferPointer { _ = quietVoice.push($0.baseAddress!, count: 48_000) }
+        XCTAssertEqual(quietVoice.audibleSamples, 0)
+        XCTAssertGreaterThan(quietVoice.meanEnergy, 0.0000002)
+        XCTAssertTrue(quietVoice.heardSound(sampleRate: rate))
     }
     func testClicksStraddlingWindowsAtALowRateStillDoNotCountAsSpeech() {
         // At 8 kHz, two 2-sample clicks each straddling a window boundary light four 10 ms windows: 40 ms.

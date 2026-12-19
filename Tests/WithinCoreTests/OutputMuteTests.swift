@@ -47,6 +47,8 @@ final class OutputMuteTests: XCTestCase {
     func testRestoresOnlyWhatWithinMutedAndIsStillMuted() {
         let record = OutputMuteRecord(deviceUID: "speakers", mutedAt: now)
         XCTAssertTrue(OutputMutePolicy.shouldRestore(record: record, deviceStillMuted: true))
+        XCTAssertTrue(OutputMutePolicy.shouldRestore(record: record, deviceStillMuted: true, now: now.addingTimeInterval(60)))
+        XCTAssertFalse(OutputMutePolicy.shouldRestore(record: record, deviceStillMuted: true, now: now.addingTimeInterval(3600)), "automatic recovery window expired")
         XCTAssertFalse(OutputMutePolicy.shouldRestore(record: record, deviceStillMuted: false), "the user already unmuted")
         XCTAssertFalse(OutputMutePolicy.shouldRestore(record: record, deviceStillMuted: nil), "the device is gone")
         XCTAssertFalse(OutputMutePolicy.shouldRestore(record: nil, deviceStillMuted: true), "Within did not mute it")

@@ -108,11 +108,13 @@ func nativeChecks(to output: URL) throws {
     microphoneSetup.microphoneUID = "preview-external"
     let microphoneSelectionPassed = missingMicrophoneBlocked && microphoneSetup.canStart
         && microphoneSetup.selectedInputName == "USB Microphone" && microphoneSetup.phase == .ready && !microphoneSetup.workerBusy
-    let modifierSidePassed = ShortcutManager.modifierIsDown(keyCode: 62, eventFlags: 0x42000)
-        && !ShortcutManager.modifierIsDown(keyCode: 59, eventFlags: 0x42000)
-        && !ShortcutManager.modifierIsDown(keyCode: 62, eventFlags: 0x40001)
-        && ShortcutManager.modifierIsDown(keyCode: 59, eventFlags: 0x40001)
-        && ShortcutManager.modifierIsDown(keyCode: 59, eventFlags: 0x40000) // Remapped Caps Lock→Control without hardware side bit.
+    let modifierSidePassed = ShortcutManager.modifierIsDown(keyCode: 62, eventFlags: 0x42000, eventKeyCode: 62)
+        && !ShortcutManager.modifierIsDown(keyCode: 59, eventFlags: 0x42000, eventKeyCode: 62)
+        && !ShortcutManager.modifierIsDown(keyCode: 62, eventFlags: 0x40001, eventKeyCode: 59)
+        && ShortcutManager.modifierIsDown(keyCode: 59, eventFlags: 0x40001, eventKeyCode: 59)
+        // Aggregate-only remapped Caps Lock→Control (0x40000, keyCode 59) matches ONLY 59, never opposite side 62.
+        && ShortcutManager.modifierIsDown(keyCode: 59, eventFlags: 0x40000, eventKeyCode: 59)
+        && !ShortcutManager.modifierIsDown(keyCode: 62, eventFlags: 0x40000, eventKeyCode: 59)
     var recordedShortcut: DictationShortcut?
     var recorderReleased = false
     let recorder = ShortcutCaptureNSView { value, released, _ in recordedShortcut = value; recorderReleased = released }
@@ -127,6 +129,10 @@ func nativeChecks(to output: URL) throws {
     recorder.flagsChanged(with: keyEvent(.flagsChanged, code: 59, flags: 0x40001))
     recorder.flagsChanged(with: keyEvent(.flagsChanged, code: 59, flags: 0))
     let leftControlRecorded = recorderReleased && recordedShortcut?.keyCode == 59
+    // Remapped aggregate-only Control (no hardware side bits) must also record cleanly as a single modifier.
+    recorder.flagsChanged(with: keyEvent(.flagsChanged, code: 59, flags: 0x40000))
+    recorder.flagsChanged(with: keyEvent(.flagsChanged, code: 59, flags: 0))
+    let remappedControlRecorded = recorderReleased && recordedShortcut?.keyCode == 59
     recorder.keyDown(with: keyEvent(.keyDown, code: 2, flags: 0x60003, text: "D"))
     recorder.keyUp(with: keyEvent(.keyUp, code: 2, flags: 0x60003, text: "D"))
     let chordWaitsForRelease = !recorderReleased && recordedShortcut == .controlShiftD
@@ -134,8 +140,10 @@ func nativeChecks(to output: URL) throws {
     let chordRecorded = recorderReleased && recordedShortcut == .controlShiftD
     recorder.keyDown(with: keyEvent(.keyDown, code: 0, flags: 0, text: "a"))
     recorder.keyUp(with: keyEvent(.keyUp, code: 0, flags: 0, text: "a"))
-    let recorderEventsPassed = waitsForRelease && rightControlRecorded && leftControlRecorded && chordWaitsForRelease
-        && chordRecorded && recordedShortcut == nil && recorderReleased
+    let bareEscapeCheck = ShortcutManager.isBareEscape(keyEvent(.keyDown, code: 53, flags: 0))
+        && !ShortcutManager.isBareEscape(keyEvent(.keyDown, code: 53, flags: NSEvent.ModifierFlags.command.rawValue))
+    let recorderEventsPassed = waitsForRelease && rightControlRecorded && leftControlRecorded && remappedControlRecorded
+        && chordWaitsForRelease && chordRecorded && recordedShortcut == nil && recorderReleased && bareEscapeCheck
 
     let home = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
     let settings = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
@@ -241,8 +249,33 @@ func nativeChecks(to output: URL) throws {
     let setAsidePreserved = (try? Data(contentsOf: setAsideURL)) == corruptBytes
         && !FileManager.default.fileExists(atPath: historyFile.path)
         && ((try? FileManager.default.attributesOfItem(atPath: setAsideURL.path)[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+        && historyStore.setAsideFiles().count == 1
+    // removeAll() must also delete set-aside unreadable copies so Clear/History-Off leaves no transcripts behind.
+    try historyStore.removeAll()
+    let setAsideCleaned = historyStore.setAsideFiles().isEmpty && !FileManager.default.fileExists(atPath: setAsideURL.path)
+    // Corrupt/unreadable History file is never deleted or overwritten by recordHistory, forgetReview (Discard), or turning History off.
+    let historyProtectedBase = FileManager.default.temporaryDirectory.appendingPathComponent("Within.HistoryProtectedFixture.\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: historyProtectedBase) }
+    let historyProtectedDir = historyProtectedBase.appendingPathComponent("History", isDirectory: true)
+    let historyProtectedFile = historyProtectedDir.appendingPathComponent("dictation-history.json")
+    try FileManager.default.createDirectory(at: historyProtectedDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    try corruptBytes.write(to: historyProtectedFile)
+    let protectedHistory = AppModel(manifest: manifest, base: historyProtectedBase, historyFixtureRetention: .week)
+    let reviewID = UUID()
+    protectedHistory.recordHistory("synthetic review words", practice: false, app: "Notes", outcome: .review, dictation: reviewID)
+    let forgotCleanly = protectedHistory.forgetReview(of: reviewID)
+    protectedHistory.chooseHistoryRetention(.off)
+    let stillUntouched = protectedHistory.historyUnreadable && !protectedHistory.historyUnsaved && forgotCleanly
+        && (try? Data(contentsOf: historyProtectedFile)) == corruptBytes
+    protectedHistory.startFreshHistory()
+    let freshWorked = !protectedHistory.historyUnreadable && protectedHistory.historySetAsideCount == 1
+        && !FileManager.default.fileExists(atPath: historyProtectedFile.path)
+    protectedHistory.clearHistory()
+    let clearedSetAside = protectedHistory.historySetAsideCount == 0
+        && ((try? FileManager.default.contentsOfDirectory(atPath: historyProtectedDir.path).isEmpty) ?? false)
+    let historyProtectedPassed = stillUntouched && freshWorked && clearedSetAside
     let historyStorePassed = fileMode == 0o600 && folderMode == 0o700 && excludedFromBackup && reloaded && noStagingLeft
-        && corruptRejected && setAsidePreserved
+        && corruptRejected && setAsidePreserved && setAsideCleaned && historyProtectedPassed
     // Previews never save history; choosing Off clears the in-memory list, shorter retention prunes it.
     let historyPreview = fixture("history")
     let fixtureCount = historyPreview.history.count

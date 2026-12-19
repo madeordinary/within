@@ -49,6 +49,8 @@ final class IntegrityTests: XCTestCase {
         var cache = ModelVerificationCache()
         XCTAssertTrue(try cache.verify(manifest, at: root, now: now))
         XCTAssertFalse(try cache.verify(manifest, at: root, now: now.advanced(by: .seconds(299))))
+        XCTAssertTrue(try cache.isValid(manifest, at: root, now: now.advanced(by: .seconds(299))))
+        XCTAssertFalse(try cache.isValid(manifest, at: root, now: now.advanced(by: .seconds(300))))
         XCTAssertTrue(try cache.verify(manifest, at: root, now: now.advanced(by: .seconds(300))))
         XCTAssertTrue(try cache.verify(manifest, at: root, force: true, now: now.advanced(by: .seconds(301))))
         cache.invalidate()

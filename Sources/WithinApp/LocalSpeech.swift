@@ -25,6 +25,8 @@ actor LocalSpeech {
     private var loadedManifest: ModelManifest?
     private var verificationTask: Task<Void, Never>?
     private var backgroundHashTask: Task<Void, Never>?
+    private var activePrepareVerifyTask: (directory: URL, manifest: ModelManifest, task: Task<VerifiedModelProof, Error>)?
+    private var prepareGeneration = 0
     private var startingSession = false
     private var integrityFailureHandler: (@Sendable () async -> Void)?
 
@@ -70,89 +72,128 @@ actor LocalSpeech {
     func prepare(directory: URL, manifest: ModelManifest) async throws {
         try Task.checkCancellation()
         guard stream == nil, namedStreams.isEmpty, !startingSession else { throw SpeechFailure.busy }
+        prepareGeneration &+= 1
+        let generation = prepareGeneration
         let alreadyLoaded = models != nil && loadedDirectory == directory && loadedManifest == manifest
         do {
-            // Fast path: resident models whose on-disk metadata (inode/size/mtime/ctime) is unchanged never block
-            // capture on a synchronous 632 MB hash; if the 1-hour proof aged out, refresh it off-actor in the background.
-            if alreadyLoaded, try verification.metadataMatches(manifest, at: directory) {
+            // Fast path: resident models whose metadata matches AND whose 1-hour proof has NOT expired.
+            if alreadyLoaded, try verification.isValid(manifest, at: directory) {
                 if verification.needsRefresh() { startOffActorReverify(directory: directory, manifest: manifest) }
                 scheduleVerification()
                 return
             }
-            if !(try verification.metadataMatches(manifest, at: directory)) {
-                let proof = try await Task.detached(priority: .userInitiated) {
-                    try ModelIntegrity.verifyOffActor(manifest, at: directory)
-                }.value
+            // Expired proof, changed metadata, or cold load: enforce hard verification before capture.
+            // Coalesce concurrent cold verifications so two callers never hash 632 MB simultaneously,
+            // and cancel the detached hashing task if this caller is canceled.
+            if !(try verification.isValid(manifest, at: directory)) {
+                let verifyTask: Task<VerifiedModelProof, Error>
+                let ownsTask: Bool
+                if let active = activePrepareVerifyTask, active.directory == directory, active.manifest == manifest {
+                    verifyTask = active.task
+                    ownsTask = false
+                } else {
+                    activePrepareVerifyTask?.task.cancel()
+                    let created = Task.detached(priority: .userInitiated) {
+                        try ModelIntegrity.verifyOffActor(manifest, at: directory)
+                    }
+                    activePrepareVerifyTask = (directory, manifest, created)
+                    verifyTask = created
+                    ownsTask = true
+                }
+                let proof: VerifiedModelProof
+                do {
+                    proof = try await withTaskCancellationHandler {
+                        try await verifyTask.value
+                    } onCancel: {
+                        if ownsTask { verifyTask.cancel() }
+                    }
+                } catch {
+                    if ownsTask, activePrepareVerifyTask?.task == verifyTask { activePrepareVerifyTask = nil }
+                    throw error
+                }
+                if ownsTask, activePrepareVerifyTask?.task == verifyTask { activePrepareVerifyTask = nil }
                 try Task.checkCancellation()
+                guard generation == prepareGeneration else { throw CancellationError() }
                 verification.install(proof)
             }
             if models == nil || loadedDirectory != directory || loadedManifest != manifest {
                 try Task.checkCancellation()
+                guard generation == prepareGeneration else { throw CancellationError() }
+                let loaded = try loadModels(from: directory)
+                guard generation == prepareGeneration else { throw CancellationError() }
                 dedicatedModels = nil
-                models = try loadModels(from: directory)
+                models = loaded
                 loadedDirectory = directory; loadedManifest = manifest
             }
             try Task.checkCancellation()
+            guard generation == prepareGeneration else { throw CancellationError() }
             scheduleVerification()
         } catch is CancellationError {
-            // User cancellation during prepare must never wipe already-loaded valid Core ML models.
-            if !alreadyLoaded {
+            // Stale or canceled preparation must never wipe models loaded by a newer or pre-existing valid state.
+            if generation == prepareGeneration, !alreadyLoaded {
                 models = nil; dedicatedModels = nil; loadedDirectory = nil; loadedManifest = nil
             }
             throw CancellationError()
         } catch {
-            verification.invalidate(); models = nil; dedicatedModels = nil; loadedDirectory = nil; loadedManifest = nil
-            verificationTask?.cancel(); verificationTask = nil
-            backgroundHashTask?.cancel(); backgroundHashTask = nil
+            if generation == prepareGeneration {
+                verification.invalidate(); models = nil; dedicatedModels = nil; loadedDirectory = nil; loadedManifest = nil
+                verificationTask?.cancel(); verificationTask = nil
+                backgroundHashTask?.cancel(); backgroundHashTask = nil
+            }
             throw error
         }
     }
 
-    /// Checks periodically while resident and refreshes aging proofs off-actor on a utility executor so hashing never
-    /// blocks dictation starts. Every session still checks full file metadata synchronously in <1 ms.
+    /// Checks periodically while idle and refreshes proofs off-actor before the 1-hour hard expiry.
+    /// Every session still enforces hard proof validity and metadata matching in `prepare()`.
     private func scheduleVerification() {
         guard verificationTask == nil else { return }
         verificationTask = Task { [weak self] in
             while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(120)) } catch { return }
+                do { try await Task.sleep(for: .seconds(60)) } catch { return }
                 guard let self else { return }
                 await self.refreshIfDue()
             }
         }
     }
     private func refreshIfDue() async {
-        guard verification.needsRefresh(), models != nil,
+        guard stream == nil, namedStreams.isEmpty, !startingSession,
+              verification.needsRefresh(), models != nil,
               let directory = loadedDirectory, let manifest = loadedManifest else { return }
         startOffActorReverify(directory: directory, manifest: manifest)
     }
     private func startOffActorReverify(directory: URL, manifest: ModelManifest) {
         guard backgroundHashTask == nil else { return }
+        let generation = prepareGeneration
         backgroundHashTask = Task(priority: .utility) { [weak self] in
             do {
                 let proof = try await Task.detached(priority: .utility) {
                     try ModelIntegrity.verifyOffActor(manifest, at: directory)
                 }.value
                 guard !Task.isCancelled, let self else { return }
-                await self.finishOffActorReverify(proof: proof, directory: directory, manifest: manifest)
+                await self.finishOffActorReverify(proof: proof, directory: directory, manifest: manifest, generation: generation)
             } catch is CancellationError {
                 await self?.clearBackgroundHashTask()
             } catch {
                 guard !Task.isCancelled, let self else { return }
-                await self.failOffActorReverify(directory: directory, manifest: manifest)
+                await self.failOffActorReverify(directory: directory, manifest: manifest, generation: generation)
             }
         }
     }
     private func clearBackgroundHashTask() { backgroundHashTask = nil }
-    private func finishOffActorReverify(proof: VerifiedModelProof, directory: URL, manifest: ModelManifest) {
+    private func finishOffActorReverify(proof: VerifiedModelProof, directory: URL, manifest: ModelManifest, generation: Int) {
         backgroundHashTask = nil
-        guard loadedDirectory == directory, loadedManifest == manifest else { return }
+        guard generation == prepareGeneration, loadedDirectory == directory, loadedManifest == manifest else { return }
         verification.install(proof)
     }
-    private func failOffActorReverify(directory: URL, manifest: ModelManifest) async {
+    private func failOffActorReverify(directory: URL, manifest: ModelManifest, generation: Int) async {
         backgroundHashTask = nil
-        guard loadedDirectory == directory, loadedManifest == manifest else { return }
+        guard generation == prepareGeneration, loadedDirectory == directory, loadedManifest == manifest else { return }
+        prepareGeneration &+= 1
         verification.invalidate(); models = nil; dedicatedModels = nil; loadedDirectory = nil; loadedManifest = nil
         verificationTask?.cancel(); verificationTask = nil
+        await cancel()
+        await cancelStreams()
         await integrityFailureHandler?()
     }
     /// A forced verification while idle, used by the integrity fixture.
@@ -219,13 +260,17 @@ actor LocalSpeech {
             await stream.cleanup()
             self.stream = nil
             try Task.checkCancellation()
-            return ring.heardSound(sampleRate: sampleRate) ? TranscriptFormatting.clean(text) : ""
+            // Notes (`onUpdate != nil`) stream live confirmed text over long recordings and skip the whole-ring
+            // dictation energy gate so brief quiet turns aren't wiped after already being checkpointed.
+            let applyGate = onUpdate == nil
+            return (!applyGate || ring.heardSound(sampleRate: sampleRate)) ? TranscriptFormatting.clean(text) : ""
         } catch {
             let canceled = error is CancellationError || Task.isCancelled
             let confirmed = await stream.confirmedTranscript
             let volatile = await stream.volatileTranscript
             let rawPartial = canceled ? "" : TranscriptFormatting.clean([confirmed, volatile].filter { !$0.isEmpty }.joined(separator: " "))
-            let partial = ring.heardSound(sampleRate: sampleRate) ? rawPartial : ""
+            let applyGate = onUpdate == nil
+            let partial = (!applyGate || ring.heardSound(sampleRate: sampleRate)) ? rawPartial : ""
             await stream.cleanup()
             self.stream = nil
             if !partial.isEmpty { throw SpeechFailure.partial(partial) }
@@ -348,6 +393,8 @@ actor LocalSpeech {
     /// When a meeting finishes or is deleted; the copy is otherwise kept so Resume is fast.
     func releaseDedicatedModels() { dedicatedModels = nil }
     func unload() async {
+        prepareGeneration &+= 1
+        activePrepareVerifyTask?.task.cancel(); activePrepareVerifyTask = nil
         verificationTask?.cancel(); verificationTask = nil
         backgroundHashTask?.cancel(); backgroundHashTask = nil
         verification.invalidate(); loadedManifest = nil
@@ -449,26 +496,33 @@ final class StreamingResampler {
             outStatus.pointee = .haveData
             return inBuffer
         }
-        if status == .error, error != nil { throw SpeechFailure.format }
+        if status == .error || error != nil { throw SpeechFailure.format }
         let count = Int(outBuffer.frameLength)
         guard count > 0, let channel = outBuffer.floatChannelData?[0] else { return [] }
         return Array(UnsafeBufferPointer(start: channel, count: count))
     }
 
-    /// Drains any samples still inside the resampler's internal filter state at end of capture.
+    /// Drains all samples still inside the resampler's internal filter state at end of capture.
     func finish() throws -> [Float] {
         guard let converter else { return [] }
         guard let outBuffer = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: 2048) else {
             throw SpeechFailure.format
         }
-        var error: NSError?
-        let status = converter.convert(to: outBuffer, error: &error) { _, outStatus in
-            outStatus.pointee = .endOfStream
-            return nil
+        var drained: [Float] = []
+        for _ in 0..<32 {
+            outBuffer.frameLength = 0
+            var error: NSError?
+            let status = converter.convert(to: outBuffer, error: &error) { _, outStatus in
+                outStatus.pointee = .endOfStream
+                return nil
+            }
+            if status == .error || error != nil { throw SpeechFailure.format }
+            let count = Int(outBuffer.frameLength)
+            if count > 0, let channel = outBuffer.floatChannelData?[0] {
+                drained.append(contentsOf: UnsafeBufferPointer(start: channel, count: count))
+            }
+            if status == .endOfStream || count == 0 { break }
         }
-        if status == .error, error != nil { return [] }
-        let count = Int(outBuffer.frameLength)
-        guard count > 0, let channel = outBuffer.floatChannelData?[0] else { return [] }
-        return Array(UnsafeBufferPointer(start: channel, count: count))
+        return drained
     }
 }

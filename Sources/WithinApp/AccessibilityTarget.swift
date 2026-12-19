@@ -424,7 +424,7 @@ extension AccessibilityTarget {
         // The snapshot can take a moment: the destination must still be the same, immediately before the write.
         if let reason = recheck(typing: false, stillCurrent: stillCurrent) { return Delivery(outcome: .notApplied(reason), written: text) }
         started()
-        guard AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFString) == .success else {
+        guard setSelectedTextBounded(text) == .success else {
             return Delivery(outcome: .uncertain, written: text)
         }
         guard !before.isEmpty else { return Delivery(outcome: .uncertain, written: text) }
@@ -433,9 +433,10 @@ extension AccessibilityTarget {
         return Delivery(outcome: .confirmed, written: text, memory: settled.after.flatMap { InsertionMemory.proven(inserted: text, before: before, after: $0) })
     }
 
-    /// A direct write into a field outside Chromium. If the field exposes comparable length/selection metadata and
-    /// proves nothing changed even after a brief settle window, returns `.uncertain` instead of falsely reporting
-    /// Inserted. Fields that expose no length/selection metadata keep the trusted fast path.
+    /// A direct write into a field outside Chromium. If the field exposes comparable length/selection metadata,
+    /// requires positive confirmation (with a brief 150 ms settle window for async native views like WKWebView/Safari)
+    /// and returns `.uncertain` on any unchanged, truncated, unreadable, or canceled verification.
+    /// Only fields that expose no length/selection metadata at all keep the trusted AX-success path.
     func writeDirect(_ words: String, continuing memory: InsertionMemory? = nil,
                      stillCurrent: () -> Bool = { true }, started: () -> Void = {}) async -> Delivery {
         if let reason = evidence().blockReason { return Delivery(outcome: .notApplied(reason), written: words) }
@@ -443,7 +444,7 @@ extension AccessibilityTarget {
         let text = InsertionSpacing.prefix(for: words, after: memory, now: before) + words
         if let reason = recheck(typing: false, stillCurrent: stillCurrent) { return Delivery(outcome: .notApplied(reason), written: text) }
         started()
-        guard AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFString) == .success else {
+        guard setSelectedTextBounded(text) == .success else {
             return Delivery(outcome: .uncertain, written: text)
         }
         guard let before, !before.isEmpty else {
@@ -451,21 +452,20 @@ extension AccessibilityTarget {
         }
         if let after = snapshot() {
             let check = WriteVerification.check(before: before, after: after, insertedLength: text.utf16.count)
-            if check == .confirmed {
+            switch check {
+            case .confirmed:
                 return Delivery(outcome: .confirmed, written: text, memory: InsertionMemory.proven(inserted: text, before: before, after: after))
-            }
-            if check == .unchanged {
-                // Give asynchronous native views (e.g. WKWebView/Safari) a brief chance to update metadata before surfacing uncertainty.
+            case .unchanged, .uncertain:
+                // Give asynchronous native views (e.g. WKWebView/Safari) a brief chance to finish updating before surfacing uncertainty.
                 let settled = await settle(before: before, length: text.utf16.count, window: .milliseconds(150), stillCurrent: stillCurrent)
                 if settled.check == .confirmed {
                     return Delivery(outcome: .confirmed, written: text, memory: settled.after.flatMap { InsertionMemory.proven(inserted: text, before: before, after: $0) })
                 }
-                if settled.check == .unchanged {
-                    return Delivery(outcome: .uncertain, written: text)
-                }
+                return Delivery(outcome: .uncertain, written: text)
             }
         }
-        return Delivery(outcome: .confirmed, written: text)
+        // Snapshot after write failed even though the field exposed metadata before: treat as uncertain.
+        return Delivery(outcome: .uncertain, written: text)
     }
 
     /// Types the words as keyboard text posted to this app alone. No clipboard. Never Return, Tab or Escape: text
@@ -565,6 +565,13 @@ extension AccessibilityTarget {
             if latest == .confirmed { return (.confirmed, after) }
         } while ContinuousClock.now < deadline
         return (latest, nil)
+    }
+
+    /// Bounds AX write latency so a hung target app cannot stall the main thread for the 6 s system default.
+    private func setSelectedTextBounded(_ text: String) -> AXError {
+        _ = AXUIElementSetMessagingTimeout(element, 0.5)
+        defer { _ = AXUIElementSetMessagingTimeout(element, 0) }
+        return AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFString)
     }
 
     /// The app still reports this element as focused. One quick request; a slow answer counts as moved.

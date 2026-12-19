@@ -21,14 +21,30 @@ actor ModelStore {
         try manifest.validate()
         let fm = FileManager.default
         // Check before downloading so we never transfer 632 MB into an already-installed folder.
-        guard !fm.fileExists(atPath: directory.path) else { throw ModelStoreError.alreadyInstalled }
-        try fm.createDirectory(at: base, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        if let available = try? base.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage,
-           available > 0, available < manifest.totalBytes + 200_000_000 {
-            throw ModelStoreError.insufficientSpace
+        if fm.fileExists(atPath: directory.path) {
+            try? fm.removeItem(at: stagingDirectory)
+            throw ModelStoreError.alreadyInstalled
         }
+        try fm.createDirectory(at: base, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let staging = stagingDirectory
         try fm.createDirectory(at: staging, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        // Compute remaining bytes from any already-staged artifacts so resuming doesn't demand double disk space.
+        let alreadyStagedBytes: Int64 = manifest.files.reduce(0) { total, file in
+            let target = staging.appendingPathComponent(file.path)
+            let part = target.appendingPathExtension("withinpart")
+            if let size = try? target.resourceValues(forKeys: [.fileSizeKey]).fileSize, Int64(size) == file.size {
+                return total + file.size
+            }
+            if let size = try? part.resourceValues(forKeys: [.fileSizeKey]).fileSize, Int64(size) > 0, Int64(size) < file.size {
+                return total + Int64(size)
+            }
+            return total
+        }
+        let remainingRequired = max(0, manifest.totalBytes - alreadyStagedBytes)
+        if let available = try? base.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage,
+           available > 0, available < remainingRequired + 200_000_000 {
+            throw ModelStoreError.insufficientSpace
+        }
         var removeStaging = false
         defer { if removeStaging { try? fm.removeItem(at: staging) } }
         let config = URLSessionConfiguration.ephemeral
@@ -61,12 +77,26 @@ actor ModelStore {
             // Remove any leftover partial markers before verifying directory structure.
             try removePartialMarkers(in: staging)
             try Task.checkCancellation()
-            // Each file was already SHA-256 verified as it finished; verify structure and sizes via snapshot.
-            _ = try ModelIntegrity.snapshotProof(manifest, at: staging)
             try fm.createDirectory(at: directory.deletingLastPathComponent(), withIntermediateDirectories: true)
-            guard !fm.fileExists(atPath: directory.path) else { throw ModelStoreError.alreadyInstalled }
+            if fm.fileExists(atPath: directory.path) {
+                removeStaging = true
+                throw ModelStoreError.alreadyInstalled
+            }
             try fm.moveItem(at: staging, to: directory)
-            let proof = try ModelIntegrity.snapshotProof(manifest, at: directory)
+            // Certify the exact installed tree atomically under one SHA-256 snapshot; roll back on any error or cancel
+            // so unverified bytes are never trusted and cancellation can never strand a half-verified install.
+            let installedDirectory = directory
+            let manifestCopy = manifest
+            let proof: VerifiedModelProof
+            do {
+                proof = try await Task.detached(priority: .userInitiated) {
+                    try ModelIntegrity.verifyOffActor(manifestCopy, at: installedDirectory)
+                }.value
+                try Task.checkCancellation()
+            } catch {
+                try? fm.removeItem(at: installedDirectory)
+                throw error
+            }
             progress(.init(completedBytes: complete, totalBytes: manifest.totalBytes, file: manifest.files.count, count: manifest.files.count))
             return proof
         } catch is CancellationError {
@@ -99,37 +129,18 @@ actor ModelStore {
             var request = URLRequest(url: url)
             request.setValue("Within/0.1", forHTTPHeaderField: "User-Agent")
             if existingBytes > 0 { request.setValue("bytes=\(existingBytes)-", forHTTPHeaderField: "Range") }
-            let incoming = part.deletingLastPathComponent().appendingPathComponent(".incoming-\(UUID().uuidString)")
-            let remainingBudget = file.size - existingBytes
-            let boundary = ModelDownloadBoundary(destination: incoming, maximumBytes: existingBytes > 0 ? file.size : remainingBudget) { written in
-                let totalForFile = min(file.size, existingBytes + written)
-                progress(.init(completedBytes: priorCompleted + totalForFile, totalBytes: self.manifest.totalBytes, file: fileIndex, count: self.manifest.files.count))
+            // Stream directly into the `.withinpart` file so interrupted transfers preserve partial bytes for Range resume.
+            let boundary = ModelDownloadBoundary(partFile: part, existingBytes: existingBytes, expectedTotalBytes: file.size) { written in
+                progress(.init(completedBytes: priorCompleted + min(file.size, written), totalBytes: self.manifest.totalBytes, file: fileIndex, count: self.manifest.files.count))
             }
             let session = URLSession(configuration: config, delegate: boundary, delegateQueue: nil)
             defer { session.invalidateAndCancel() }
             do {
-                let (temporary, response) = try await boundary.download(request, using: session)
-                defer { try? fm.removeItem(at: temporary) }
+                let response = try await boundary.download(request, using: session)
                 try Task.checkCancellation()
                 guard let http = response as? HTTPURLResponse,
-                      let finalURL = http.url, NetworkBoundary.permitsModelDownload(finalURL) else {
-                    throw ModelStoreError.download
-                }
-                if http.statusCode == 206, existingBytes > 0 {
-                    // Append the resumed chunk onto the existing partial file.
-                    let writer = try FileHandle(forWritingTo: part)
-                    defer { try? writer.close() }
-                    try writer.seekToEnd()
-                    let reader = try FileHandle(forReadingFrom: temporary)
-                    defer { try? reader.close() }
-                    while let chunk = try reader.read(upToCount: 1_048_576), !chunk.isEmpty {
-                        try Task.checkCancellation()
-                        try writer.write(contentsOf: chunk)
-                    }
-                } else if http.statusCode == 200 {
-                    try? fm.removeItem(at: part)
-                    try fm.moveItem(at: temporary, to: part)
-                } else {
+                      let finalURL = http.url, NetworkBoundary.permitsModelDownload(finalURL),
+                      http.statusCode == 200 || (http.statusCode == 206 && existingBytes > 0) else {
                     throw ModelStoreError.download
                 }
                 let finalSize = try part.resourceValues(forKeys: [.fileSizeKey]).fileSize
@@ -168,6 +179,21 @@ actor ModelStore {
         }
     }
 
+    func hasPartialDownload() -> Bool {
+        guard !isInstalled() else { return false }
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: stagingDirectory.path),
+              let contents = try? fm.contentsOfDirectory(atPath: stagingDirectory.path) else { return false }
+        return !contents.isEmpty
+    }
+
+    func clearPartialDownload() throws {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: stagingDirectory.path) {
+            try fm.removeItem(at: stagingDirectory)
+        }
+    }
+
     func remove() throws {
         if isInstalled() { try FileManager.default.removeItem(at: directory) }
         try? FileManager.default.removeItem(at: stagingDirectory)
@@ -188,23 +214,28 @@ actor ModelStore {
 
 enum ModelStoreError: Error { case download, alreadyInstalled, insufficientSpace }
 
-/// A delegate-driven transfer is intentional: Foundation's async convenience
-/// download path does not consistently forward progress to the session delegate.
-/// The lock protects only task/continuation/progress metadata, never audio.
-final class ModelDownloadBoundary: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
-    private let destination: URL
-    private let maximumBytes: Int64
+/// A delegate-driven streaming transfer writes validated chunks directly into the `.withinpart` file so
+/// mid-file interruptions preserve bytes on disk for true HTTP Range resume, while enforcing redirect host
+/// boundaries, Content-Range verification, and strict total-byte caps.
+final class ModelDownloadBoundary: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let partFile: URL
+    private let existingBytes: Int64
+    private let expectedTotalBytes: Int64
     private let progress: @Sendable (Int64) -> Void
     private let lock = NSLock()
+    private var fileHandle: FileHandle?
+    private var totalBytesWritten: Int64 = 0
     private var lastReportedBytes: Int64 = 0
+    private var response: URLResponse?
     private var canceled = false
-    private var transfer: URLSessionDownloadTask?
-    private var continuation: CheckedContinuation<(URL, URLResponse), Error>?
+    private var transfer: URLSessionDataTask?
+    private var continuation: CheckedContinuation<URLResponse, Error>?
 
-    init(destination: URL, maximumBytes: Int64, progress: @Sendable @escaping (Int64) -> Void) {
-        self.destination = destination; self.maximumBytes = maximumBytes; self.progress = progress
+    init(partFile: URL, existingBytes: Int64, expectedTotalBytes: Int64, progress: @Sendable @escaping (Int64) -> Void) {
+        self.partFile = partFile; self.existingBytes = existingBytes; self.expectedTotalBytes = expectedTotalBytes
+        self.progress = progress
     }
-    func download(_ request: URLRequest, using session: URLSession) async throws -> (URL, URLResponse) {
+    func download(_ request: URLRequest, using session: URLSession) async throws -> URLResponse {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 lock.lock()
@@ -212,7 +243,7 @@ final class ModelDownloadBoundary: NSObject, URLSessionDownloadDelegate, @unchec
                     lock.unlock(); continuation.resume(throwing: CancellationError()); return
                 }
                 self.continuation = continuation
-                let task = session.downloadTask(with: request)
+                let task = session.dataTask(with: request)
                 transfer = task
                 lock.unlock()
                 task.resume()
@@ -224,8 +255,13 @@ final class ModelDownloadBoundary: NSObject, URLSessionDownloadDelegate, @unchec
         task?.cancel()
         complete(.failure(CancellationError()))
     }
-    private func complete(_ result: Result<(URL, URLResponse), Error>) {
+    private func closeHandleLocked() {
+        try? fileHandle?.close()
+        fileHandle = nil
+    }
+    private func complete(_ result: Result<URLResponse, Error>) {
         lock.lock()
+        closeHandleLocked()
         let waiting = continuation; continuation = nil
         let shouldCancel = canceled
         lock.unlock()
@@ -236,28 +272,95 @@ final class ModelDownloadBoundary: NSObject, URLSessionDownloadDelegate, @unchec
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         completionHandler(request.url.map(NetworkBoundary.permitsModelDownload) == true ? request : nil)
     }
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
-                    totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
-        if totalBytesWritten > maximumBytes || totalBytesExpectedToWrite > maximumBytes {
-            downloadTask.cancel(); complete(.failure(IntegrityError.wrongSize)); return
-        }
-        lock.lock()
-        let report = totalBytesWritten == maximumBytes || totalBytesWritten - lastReportedBytes >= 1_048_576
-        if report { lastReportedBytes = totalBytesWritten }
-        lock.unlock()
-        if report { progress(totalBytesWritten) }
+    /// Validates `Content-Range: bytes <start>-<end>/<total>` for resumed 206 responses.
+    private static func validContentRange(_ header: String?, expectedStart: Int64, expectedTotal: Int64) -> Bool {
+        guard let header else { return false }
+        let trimmed = header.trimmingCharacters(in: .whitespaces)
+        guard trimmed.lowercased().hasPrefix("bytes ") else { return false }
+        let body = trimmed.dropFirst(6)
+        let parts = body.split(separator: "/")
+        guard parts.count == 2, let total = Int64(parts[1]), total == expectedTotal else { return false }
+        let bounds = parts[0].split(separator: "-")
+        guard bounds.count == 2, let start = Int64(bounds[0]), let end = Int64(bounds[1]) else { return false }
+        return start == expectedStart && end == expectedTotal - 1
     }
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-        lock.lock(); let shouldCancel = canceled; lock.unlock()
-        guard !shouldCancel, let response = downloadTask.response else { complete(.failure(CancellationError())); return }
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        guard let http = response as? HTTPURLResponse,
+              let finalURL = http.url, NetworkBoundary.permitsModelDownload(finalURL) else {
+            completionHandler(.cancel); complete(.failure(ModelStoreError.download)); return
+        }
+        let fm = FileManager.default
         do {
-            // URLSession owns and deletes `location` after this callback returns.
-            // Move it into our staging area before resuming the awaiting actor.
-            try FileManager.default.moveItem(at: location, to: destination)
-            complete(.success((destination, response)))
-        } catch { complete(.failure(ModelStoreError.download)) }
+            let handle: FileHandle
+            let startingOffset: Int64
+            if http.statusCode == 206, existingBytes > 0 {
+                let header = http.value(forHTTPHeaderField: "Content-Range")
+                guard Self.validContentRange(header, expectedStart: existingBytes, expectedTotal: expectedTotalBytes) else {
+                    completionHandler(.cancel); complete(.failure(IntegrityError.wrongSize)); return
+                }
+                handle = try FileHandle(forWritingTo: partFile)
+                try handle.seekToEnd()
+                startingOffset = existingBytes
+            } else if http.statusCode == 200 {
+                if http.expectedContentLength > 0, http.expectedContentLength != expectedTotalBytes {
+                    completionHandler(.cancel); complete(.failure(IntegrityError.wrongSize)); return
+                }
+                try? fm.removeItem(at: partFile)
+                guard fm.createFile(atPath: partFile.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
+                    throw ModelStoreError.download
+                }
+                handle = try FileHandle(forWritingTo: partFile)
+                startingOffset = 0
+            } else {
+                completionHandler(.cancel); complete(.failure(ModelStoreError.download)); return
+            }
+            lock.lock()
+            if canceled {
+                lock.unlock(); try? handle.close(); completionHandler(.cancel); complete(.failure(CancellationError())); return
+            }
+            self.response = response
+            self.fileHandle = handle
+            self.totalBytesWritten = startingOffset
+            self.lastReportedBytes = startingOffset
+            lock.unlock()
+            completionHandler(.allow)
+        } catch {
+            completionHandler(.cancel); complete(.failure(ModelStoreError.download))
+        }
+    }
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lock.lock()
+        guard !canceled, let handle = fileHandle else { lock.unlock(); return }
+        let nextTotal = totalBytesWritten + Int64(data.count)
+        if nextTotal > expectedTotalBytes {
+            lock.unlock()
+            dataTask.cancel()
+            try? FileManager.default.removeItem(at: partFile)
+            complete(.failure(IntegrityError.wrongSize))
+            return
+        }
+        do {
+            try handle.write(contentsOf: data)
+        } catch {
+            lock.unlock()
+            dataTask.cancel()
+            complete(.failure(ModelStoreError.download))
+            return
+        }
+        totalBytesWritten = nextTotal
+        let report = nextTotal == expectedTotalBytes || nextTotal - lastReportedBytes >= 1_048_576
+        if report { lastReportedBytes = nextTotal }
+        lock.unlock()
+        if report { progress(nextTotal) }
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        complete(.failure(error ?? ModelStoreError.download))
+        if let error {
+            complete(.failure(error))
+        } else {
+            lock.lock(); let resp = response; lock.unlock()
+            if let resp { complete(.success(resp)) }
+            else { complete(.failure(ModelStoreError.download)) }
+        }
     }
 }

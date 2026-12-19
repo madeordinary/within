@@ -19,9 +19,15 @@ public enum OutputMutePolicy {
         return others.contains { $0.runningOutput }
     }
 
-    /// Unmute only a device Within muted that is still muted; if the user already unmuted it, do nothing.
-    public static func shouldRestore(record: OutputMuteRecord?, deviceStillMuted: Bool?) -> Bool {
-        record != nil && deviceStillMuted == true
+    /// Unmute only a device Within muted that is still muted and within the automatic recovery window;
+    /// if the user already unmuted it or the record expired, do nothing automatically.
+    public static func shouldRestore(record: OutputMuteRecord?, deviceStillMuted: Bool?, now: Date? = nil) -> Bool {
+        guard let record, deviceStillMuted == true else { return false }
+        if let now {
+            let age = now.timeIntervalSince(record.mutedAt)
+            return age >= 0 && age < recoveryWindow
+        }
+        return true
     }
 
     /// Best-effort recovery after a crash or forced quit: only recent records, only if still muted.

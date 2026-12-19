@@ -32,10 +32,10 @@ public final class AudioRing: @unchecked Sendable {
     /// Samples in audible fixed windows (about -60 dBFS RMS or louder), whatever the callback size.
     public var audibleSamples: UInt64 { within_ring_active_count(storage) }
     /// Whether the capture held any speech-level sound: at least 0.2 s of audible windows (so a short quiet phrase
-    /// in a long recording isn't discarded), or both enough overall energy and at least 50 ms of audible windows
-    /// (so a single energetic click in a short 1 s recording can't bypass the gate).
+    /// in a long recording isn't discarded), or enough overall energy while rejecting brief single clicks/pops
+    /// (`audibleSamples > 0 && < 50 ms`) without dropping steady very-quiet speech (-67 to -60 dBFS, where `audibleSamples == 0`).
     public func heardSound(sampleRate: Double) -> Bool {
         Double(audibleSamples) >= sampleRate * 0.2
-            || (meanEnergy >= 0.0000002 && Double(audibleSamples) >= sampleRate * 0.05)
+            || (meanEnergy >= 0.0000002 && (audibleSamples == 0 || Double(audibleSamples) >= sampleRate * 0.05))
     }
 }

@@ -91,8 +91,9 @@ public struct InsertionMemory: Equatable {
 public enum InsertionSpacing {
     /// Characters that attach to the word before them, so no space goes in front of them.
     static let attaching: Set<Character> = [",", ".", ";", ":", "!", "?", ")", "]", "}", "%", "…", "'", "’"]
-    /// Opening delimiters and prefix characters (from Within's own last insertion) that attach to the next word.
-    static let openingAttach: Set<Character> = ["(", "[", "{", "\"", "“", "‘", "/", "\\", "@", "#", "$", "—"]
+    /// Unambiguous opening delimiters and prefix characters (from Within's own last insertion) that attach to the next word.
+    /// Straight ASCII quotes are excluded because a closing quote (`He said "yes"`) needs a space before the next word.
+    static let openingAttach: Set<Character> = ["(", "[", "{", "“", "‘", "/", "\\", "@", "#", "$", "—"]
 
     /// " " when the field is exactly as Within left it (the same length, the caret where Within's words ended, nothing
     /// selected), Within's last character wasn't whitespace or an opening delimiter/prefix, and the new words don't

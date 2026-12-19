@@ -68,7 +68,10 @@ public enum SpokenCleanup {
                                            "wasn't", "aren't", "weren't", "can't", "couldn't", "doesn't", "didn't", "don't"]
     /// Abbreviations whose period doesn't end a sentence: "Dr. Smith".
     static let abbreviations: Set<String> = ["dr", "mr", "mrs", "ms", "st", "prof", "jr", "sr", "vs", "etc", "e.g", "i.e",
-                                             "inc", "ltd", "mt", "ft", "approx", "dept", "fig", "no", "a.m", "p.m", "u.s"]
+                                             "inc", "ltd", "mt", "ft", "approx", "dept", "fig", "no"]
+    /// Abbreviations that end a sentence when followed by a capitalized word or end of text ("5 p.m. Bring tea."),
+    /// and continue a sentence when followed by a lowercase word ("5 p.m. on Tuesday").
+    static let midSentenceAbbreviations: Set<String> = ["a.m", "p.m", "u.s"]
     /// Short answers whose comma carries meaning: "No, um, more people can join" keeps "No, more".
     static let answers: Set<String> = ["no", "yes", "yeah", "yep", "nope", "okay", "ok", "well", "oh", "right", "sure", "so"]
     /// Words that add rather than replace: "I mean we need food too".
@@ -155,12 +158,13 @@ public enum SpokenCleanup {
         return out
     }
     /// Ends a sentence, looking past closing quotes and brackets: `Monday?"` does.
-    static func endsSentence(_ raw: String) -> Bool {
+    static func endsSentence(_ raw: String, next: String? = nil) -> Bool {
         let t = raw.trimmingCharacters(in: closers)
         if t.hasSuffix("."), !t.hasSuffix("..") {
-            let word = t.dropLast().lowercased()
+            let word = String(t.dropLast().lowercased())
             // "Dr. Smith", "e.g. this" and initials like "J." don't end a sentence.
-            if abbreviations.contains(String(word)) || (word.count == 1 && word.first?.isLetter == true) { return false }
+            if abbreviations.contains(word) || (word.count == 1 && word.first?.isLetter == true) { return false }
+            if midSentenceAbbreviations.contains(word) { return next.map { startsUppercase($0) } ?? true }
         }
         return t.hasSuffix(".") || t.hasSuffix("?") || t.hasSuffix("!") || t.hasSuffix("…")
     }
@@ -170,7 +174,11 @@ public enum SpokenCleanup {
     /// The first token of the sentence that contains token `j`.
     static func sentenceStart(_ toks: [Token], containing j: Int) -> Int {
         var k = j - 1
-        while k >= 0 { if endsSentence(toks[k].raw) { return k + 1 }; k -= 1 }
+        while k >= 0 {
+            let nextRaw = k + 1 < toks.count ? toks[k + 1].raw : nil
+            if endsSentence(toks[k].raw, next: nextRaw) { return k + 1 }
+            k -= 1
+        }
         return 0
     }
     /// A word as dictated, for the list of what was removed.
@@ -331,7 +339,11 @@ public enum SpokenCleanup {
     /// The tokens from `i` to the end of its sentence.
     static func sentenceEnd(_ toks: [Token], from i: Int) -> Int {
         var k = i
-        while k < toks.count { if endsSentence(toks[k].raw) { return k + 1 }; k += 1 }
+        while k < toks.count {
+            let nextRaw = k + 1 < toks.count ? toks[k + 1].raw : nil
+            if endsSentence(toks[k].raw, next: nextRaw) { return k + 1 }
+            k += 1
+        }
         return toks.count
     }
 
@@ -400,7 +412,7 @@ public enum SpokenCleanup {
                 // earlier; never mid-sentence, never before "and …", never on an unfinished recording's last sentence,
                 // and never when a negation governs the taken-back or replacement sentence.
                 if scratch {
-                    guard endsSentence(last.raw), !["and", "or", "but", "so", "then", "because"].contains(next.core) else { continue }
+                    guard endsSentence(last.raw, next: toks[cueStart].raw), !["and", "or", "but", "so", "then", "because"].contains(next.core) else { continue }
                     let from = sentenceStart(toks, containing: cueStart - 1)
                     let afterEnd = sentenceEnd(toks, from: cueEnd)
                     guard complete || afterEnd < toks.count || endsSentence(toks[toks.count - 1].raw) else { continue }
@@ -435,9 +447,10 @@ public enum SpokenCleanup {
                         if cueEnd + 1 < toks.count, isNumber(kind(toks[cueEnd + 1])) || quantityWords.contains(toks[cueEnd + 1].core) { ok = false }
                     }
                     if xKind == .month, ambiguousMonths.contains(last.core) || ambiguousMonths.contains(next.core) {
-                        // April/May/June/August can be people's names ("Call May, actually June"): require calendar context.
+                        // April/May/June/August can be people's names ("Call May, actually June"): require same-sentence calendar context.
                         let before = cueStart >= 2 ? toks[cueStart - 2] : nil
-                        let after = cueEnd + 1 < toks.count ? toks[cueEnd + 1] : nil
+                        let nextRawAfter = cueEnd + 1 < toks.count ? toks[cueEnd + 1].raw : nil
+                        let after = (cueEnd + 1 < sEnd && !endsSentence(next.raw, next: nextRawAfter)) ? toks[cueEnd + 1] : nil
                         let hasCalendarBefore = before.map { calendarContext.contains($0.core) } == true
                         let hasDayAfter = after.map { isNumber(kind($0)) } == true
                         if !hasCalendarBefore && !hasDayAfter { ok = false }

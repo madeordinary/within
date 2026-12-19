@@ -281,8 +281,15 @@ struct ModelPanel: View {
             } else if !model.modelInstalled {
                 Text("Download 632 MB from Hugging Face. The host receives your IP address. After installation, transcription runs offline.")
                     .font(.system(size: 12)).foregroundStyle(Palette.secondary).fixedSize(horizontal: false, vertical: true)
-                Button("Download local model", action: model.downloadModel).primaryAction().disabled(model.workerBusy || model.phase != .ready || model.meetings.isOpen)
-                    .accessibilityHint(model.meetings.isOpen ? AppModel.meetingDownloadRefusal : "")
+                HStack(spacing: 10) {
+                    Button(model.hasPartialModelDownload ? "Resume download" : "Download local model", action: model.downloadModel).primaryAction()
+                        .disabled(model.workerBusy || model.phase != .ready || model.meetings.isOpen)
+                        .accessibilityHint(model.meetings.isOpen ? AppModel.meetingDownloadRefusal : "")
+                    if model.hasPartialModelDownload {
+                        Button("Clear partial download", action: model.clearPartialModelDownload).quietAction()
+                            .disabled(model.workerBusy || model.phase != .ready || model.meetings.isOpen)
+                    }
+                }
                 if model.meetings.isOpen { meetingReason(AppModel.meetingDownloadRefusal) }
             } else if allowRemoval {
                 Button("Remove model…", role: .destructive) { showingRemove = true }

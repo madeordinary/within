@@ -31,16 +31,19 @@ import WithinCore
     var onLost: ((MeetingStretchEnd, Int) -> Void)?
     private let capture: CaptureEngine
     private let deviceUID: () -> String
+    private let channelIndex: () -> Int
     private var running = false
 
-    init(capture: CaptureEngine, deviceUID: @escaping () -> String) { self.capture = capture; self.deviceUID = deviceUID }
+    init(capture: CaptureEngine, deviceUID: @escaping () -> String, channelIndex: @escaping () -> Int = { 0 }) {
+        self.capture = capture; self.deviceUID = deviceUID; self.channelIndex = channelIndex
+    }
 
     var sampleRate: Double { capture.sampleRate }
 
     func start(limits: CaptureLimits, generation: Int) throws -> AudioRing {
         MeetingSourceAudit.microphoneStarts += 1
         // A failed start already stops the engine without keeping it for reuse.
-        let ring = try capture.start(deviceUID: deviceUID(), limits: limits)
+        let ring = try capture.start(deviceUID: deviceUID(), channelIndex: channelIndex(), limits: limits)
         running = true
         return ring
     }

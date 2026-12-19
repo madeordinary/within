@@ -12,6 +12,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var deferredRecovery = false
     private var pill: NSPanel?
     private var placingPill = false
+    private var pillVisible = false
+    private var lastPillPlacement: AppModel.PillPlacement?
     private var pillMoveObserver: NSObjectProtocol?
     private var reminderPanel: ReminderPanel?
     private var startSheet: NSWindow?
@@ -36,18 +38,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// a second terminate while AppKit waits quits at once.
     private var quitPending: Bool { finishingMeetingToQuit || waitingForPasteToQuit }
     private var waitingForPasteToQuit = false
-    /// Replies to a deferred terminate once any paste has put the previous clipboard back.
+    /// Replies to a deferred terminate once any delivery accounting and paste clipboard restoration have finished.
     private func replyToTerminate(_ quit: Bool) {
-        guard quit, CompatibilityPaste.restorationPending else {
-            if quit { shutdownModelOnce() }
-            NSApp.reply(toApplicationShouldTerminate: quit)
+        guard quit else {
+            NSApp.reply(toApplicationShouldTerminate: false)
+            return
+        }
+        model?.beginQuitting()
+        // Stop any active microphone/note capture immediately so quitting never keeps listening while paste restores.
+        model?.stopCaptureForQuit()
+        guard CompatibilityPaste.restorationPending || model?.deliveryInFlight == true else {
+            shutdownModelOnce()
+            NSApp.reply(toApplicationShouldTerminate: true)
             return
         }
         waitingForPasteToQuit = true; refreshStatus()
-        CompatibilityPaste.whenRestored { [weak self] in
+        let finish: @MainActor () -> Void = { [weak self] in
             self?.waitingForPasteToQuit = false
             self?.shutdownModelOnce()
             NSApp.reply(toApplicationShouldTerminate: true)
+        }
+        CompatibilityPaste.whenRestored { [weak self] in
+            if let model = self?.model, model.deliveryInFlight {
+                model.whenDeliveryFinished { finish() }
+            } else {
+                finish()
+            }
         }
     }
     private func shutdownModelOnce() {
@@ -104,8 +120,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             makeMenu()
             prepareRecordingPanel()
             localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                // Only bare Escape cancels dictation; ignore Cmd+Opt+Esc and other modified Escapes.
                 // Escape never cancels a note recording or a meeting; their own controls end them.
-                guard event.keyCode == 53, let self else { return event }
+                guard ShortcutManager.isBareEscape(event), let self else { return event }
                 // On the review page with only earlier words, Escape hides the window, as it does for pending words.
                 let reviewingEarlier = self.model.phase == .ready && !self.model.heldWords.isEmpty && self.navigation.page == .recovery
                 guard self.model.phase != .ready || reviewingEarlier, !self.model.isRecordingNote, self.model.activeCapture != .meeting else { return event }
@@ -179,8 +196,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 // Quits only once the meeting is saved; a drain that stalls is cut off by the controller's watchdog.
                 let saved = await quitting.value
                 self?.finishingMeetingToQuit = false; self?.refreshStatus()
-                if saved { model.shutdown() }
-                // A paste still holding the clipboard puts the previous contents back first.
+                // `replyToTerminate` waits for any pending paste restoration / delivery accounting and shuts down once.
                 if let self { self.replyToTerminate(saved) } else { NSApp.reply(toApplicationShouldTerminate: saved) }
                 guard !saved else { return }
                 let failed = NSAlert()
@@ -211,9 +227,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             alert.addButton(withTitle: "Keep Within open"); alert.addButton(withTitle: "Quit and discard")
             if runConfirmation(alert) != .alertSecondButtonReturn { return .terminateCancel }
         }
-        // A paste still holding the clipboard puts the previous contents back first (up to 2 seconds after its key),
-        // before shutting down the model so delivery accounting stays consistent.
-        if CompatibilityPaste.restorationPending {
+        // A paste still holding the clipboard or delivery accounting finishing waits before shutting down the model.
+        if CompatibilityPaste.restorationPending || model.deliveryInFlight {
             replyToTerminate(true)
             return .terminateLater
         }
@@ -602,7 +617,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         panel.contentView = NSHostingView(rootView: PillView(model: model))
         pillMoveObserver = NotificationCenter.default.addObserver(forName: NSWindow.didMoveNotification, object: panel, queue: .main) { [weak self, weak panel] _ in
             MainActor.assumeIsolated {
+                // Only record custom placement during an actual user drag, never from AppKit auto-constrain moves.
                 guard let self, let panel, !self.placingPill, panel.isVisible,
+                      NSEvent.pressedMouseButtons != 0,
                       let screen = panel.screen ?? Self.activeScreen() else { return }
                 self.model.rememberPillPosition(panel.frame.origin, in: screen.visibleFrame)
             }
@@ -616,8 +633,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         return NSScreen.screens.first(where: { NSMouseInRect(pointer, $0.frame, false) }) ?? NSScreen.main ?? NSScreen.screens.first
     }
 
-    private func placeRecordingPill() {
-        guard let pill, let frame = Self.activeScreen()?.visibleFrame else { return }
+    private func placeRecordingPill(usePointerScreen: Bool = false) {
+        guard let pill else { return }
+        let targetScreen = usePointerScreen ? Self.activeScreen() : (pill.screen ?? Self.activeScreen())
+        guard let frame = targetScreen?.visibleFrame else { return }
         let origin: NSPoint
         switch model.pillPlacement {
         case .top:
@@ -637,6 +656,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         placingPill = true
         pill.setFrameOrigin(origin)
         placingPill = false
+        lastPillPlacement = model.pillPlacement
     }
 
     private func refreshStatus() {
@@ -645,9 +665,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         statusItem?.button?.toolTip = look.toolTip
         refreshStatusMenu()
         if Self.showsPill(model) {
-            placeRecordingPill()
+            if !pillVisible {
+                placeRecordingPill(usePointerScreen: true)
+                pillVisible = true
+            } else if lastPillPlacement != model.pillPlacement {
+                placeRecordingPill(usePointerScreen: false)
+            }
             pill?.orderFrontRegardless()
-        } else { pill?.orderOut(nil) }
+        } else {
+            pillVisible = false
+            pill?.orderOut(nil)
+        }
         refreshMeetingCapsule()
         refreshReminderPanel()
         refreshMeetingStartSheet()

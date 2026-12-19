@@ -30,14 +30,12 @@ final class CompatibilityPaste {
             guard item.types.count <= 64 else { throw Failure.cannotPreserve }
             var representations: [(NSPasteboard.PasteboardType, Data)] = []
             for type in item.types {
-                // Lazy/promised flavors (Finder, Office, Safari) may return nil while concrete flavors succeed.
-                guard let data = item.data(forType: type) else { continue }
+                // Refuse automatic clipboard replacement unless every advertised representation can be preserved whole.
+                guard let data = item.data(forType: type) else { throw Failure.cannotPreserve }
                 bytes += data.count
                 guard bytes <= maxSnapshotBytes else { throw Failure.cannotPreserve }
                 representations.append((type, data))
             }
-            // Refuse if an item advertised types but none could be read at all.
-            if representations.isEmpty && !item.types.isEmpty { throw Failure.cannotPreserve }
             items.append(.init(representations: representations))
         }
         guard board.changeCount == changeCount else { throw Failure.changed }
@@ -63,18 +61,28 @@ final class CompatibilityPaste {
         return (items.isEmpty || board.writeObjects(items)) && whole ? .restored : .failed
     }
 
+    private enum LayoutLookup { case found(CGKeyCode), unmapped, noLayoutData }
+
     /// The key that types "v" with Command held in the current keyboard layout: key code 9 on QWERTY, 47 on Dvorak,
-    /// 9 again on "Dvorak – QWERTY ⌘". An input source without its own layout data, such as some input methods, uses
-    /// the ASCII-capable layout macOS uses for its shortcuts. Nil when no key types it.
+    /// 9 again on "Dvorak – QWERTY ⌘". Only when the active input source has no layout data of its own (such as some
+    /// CJK input methods) does this fall back to the ASCII-capable layout macOS uses for shortcuts. A readable layout
+    /// with no safe Command-V mapping returns nil instead of guessing another layout's physical key.
     static func commandVKeyCode() -> CGKeyCode? {
         for copy in [TISCopyCurrentKeyboardLayoutInputSource, TISCopyCurrentASCIICapableKeyboardLayoutInputSource] {
             guard let source = copy()?.takeRetainedValue() else { continue }
             // The layout data belongs to the input source, which must outlive every read of it.
-            let found: CGKeyCode? = withExtendedLifetime(source) {
-                guard let raw = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
-                return keyCode(typing: "v", withCommand: true, layout: Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue())
+            let lookup: LayoutLookup = withExtendedLifetime(source) {
+                guard let raw = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return .noLayoutData }
+                guard let code = keyCode(typing: "v", withCommand: true, layout: Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue()) else {
+                    return .unmapped
+                }
+                return .found(code)
             }
-            if let found { return found }
+            switch lookup {
+            case .found(let code): return code
+            case .unmapped: return nil
+            case .noLayoutData: continue
+            }
         }
         return nil
     }
@@ -144,11 +152,13 @@ final class CompatibilityPaste {
         }
     }
 
+    enum RestorationState: Equatable { case restored, pending, failed }
+
     enum Outcome {
         /// Command-V went to the app. `confirmed` when the field's length and selection showed the words arrive;
-        /// `readObserved` when any app read the staged pasteboard item (or the field confirmed); `memory` only when
-        /// they also proved where the caret ended, for spacing the next dictation.
-        case pasted(written: String, confirmed: Bool, readObserved: Bool, memory: InsertionMemory?, clipboardRestored: Bool)
+        /// `readObserved` when a pasteboard read occurred at or after Command-V (or the field confirmed); `memory` only
+        /// when the snapshots also proved where the caret ended, for spacing the next dictation.
+        case pasted(written: String, confirmed: Bool, readObserved: Bool, memory: InsertionMemory?, restoration: RestorationState)
         /// Nothing was pasted: why, and the same in words for the review page. The words stay with Within.
         case notSent(RecoveryReason, String)
     }
@@ -169,7 +179,9 @@ final class CompatibilityPaste {
         restoring -= 1
         guard restoring == 0 else { return }
         let waiting = afterRestoring; afterRestoring = []
-        waiting.forEach { $0() }
+        // Defer waiters onto the next main-actor turn so `perform`'s caller finishes delivery/History accounting first.
+        guard !waiting.isEmpty else { return }
+        Task { @MainActor in waiting.forEach { $0() } }
     }
     /// Marks the item Within stages, so it can tell its own item from a copy made meanwhile.
     static let marker = NSPasteboard.PasteboardType("com.madeordinary.within.paste")
@@ -292,17 +304,18 @@ final class CompatibilityPaste {
         guard staged() else { return notSent(.notAccepted, "Your clipboard changed before paste. Your words are here.") }
         if Self.keysHeld(pasteKey: pasteKey) { return notSent(.notAccepted, "A key was pressed just before paste, so Within didn’t paste. Your words are here.") }
         let pressed = ContinuousClock.now
-        // Small gap between synthetic key events avoids dropped/reordered bursts in remote desktops and VMs.
+        // Transition to irreversible delivery BEFORE posting Command-down, and post all four balanced key events
+        // synchronously without yielding the main actor so cancel/Escape/focus switches cannot interleave mid-chord.
+        sent()
         for (index, event) in keys.enumerated() {
             event.post(tap: .cghidEventTap)
-            if index + 1 < keys.count { try? await Task.sleep(for: .milliseconds(2)) }
+            if index + 1 < keys.count { usleep(1_000) }
         }
-        sent()
-        // A paste counts as confirmed when the field, with nothing selected before, grew by exactly the words (allowing
-        // an empty paragraph counted as 1 char in Chromium/Electron rich-text editors).
+        // A paste counts as confirmed when the field, with nothing selected before, grew by exactly the words.
+        // Only verified typing targets (e.g. Claude's empty-paragraph box) receive the 1-char empty-paragraph allowance.
         var confirmed = false, proven: InsertionMemory?
         if let target = destination.target, let before, let old = before.characters, before.selectionLength == 0 {
-            let emptyParagraph = target.checksWrites
+            let emptyParagraph = target.typesInstead
             let settled = await target.settle(before: before, length: text.utf16.count, window: readWindow,
                                               emptyParagraph: emptyParagraph, stillCurrent: { true })
             let matchesLength = settled.after?.characters == old + text.utf16.count
@@ -314,29 +327,30 @@ final class CompatibilityPaste {
             if !confirmed { await waitForRead(of: offered, pressed: pressed) }
             let restoration = restore(saved, to: board, lease: lease)
             let reads = offered.readTimes()
+            let readAfterPress = reads.contains { $0 >= pressed }
             lastTiming = Timing(readBeforePress: reads.contains { $0 < pressed },
                                 readAfterPressMs: reads.first { $0 >= pressed }.map { Int(pressed.duration(to: $0) / .milliseconds(1)) },
                                 restoredAfterMs: Int(pressed.duration(to: .now) / .milliseconds(1)), restoration: restoration)
             withExtendedLifetime(offered) {}
-            return .pasted(written: text, confirmed: confirmed, readObserved: confirmed || !reads.isEmpty,
-                           memory: proven, clipboardRestored: restoration != .failed)
+            return .pasted(written: text, confirmed: confirmed, readObserved: confirmed || readAfterPress,
+                           memory: proven, restoration: restoration == .failed ? .failed : .restored)
         }
-        // Unconfirmed paste: wait only until a clipboard read is observed (usually 20–60 ms) or the read window expires.
-        // Once read, return immediately so back-to-back dictation isn't blocked while the clipboard waits out its restore lease.
-        let readDetected = await waitForFirstRead(of: offered, pressed: pressed)
-        if !readDetected {
-            // Zero apps read the staged words across the entire wait: restore now and report honestly.
+        // Unconfirmed paste: wait only until a clipboard read occurs AT OR AFTER Command-V (ignoring pre-press
+        // clipboard-manager reads) or the read window expires.
+        let readAfterPress = await waitForReadAfterPress(of: offered, pressed: pressed)
+        if !readAfterPress {
+            // No app read the staged words after Command-V across the entire wait: restore now and surface uncertainty.
             let restoration = restore(saved, to: board, lease: lease)
             let reads = offered.readTimes()
             lastTiming = Timing(readBeforePress: reads.contains { $0 < pressed },
-                                readAfterPressMs: reads.first { $0 >= pressed }.map { Int(pressed.duration(to: $0) / .milliseconds(1)) },
+                                readAfterPressMs: nil,
                                 restoredAfterMs: Int(pressed.duration(to: .now) / .milliseconds(1)), restoration: restoration)
             withExtendedLifetime(offered) {}
-            return .pasted(written: text, confirmed: false, readObserved: !reads.isEmpty,
-                           memory: nil, clipboardRestored: restoration != .failed)
+            return .pasted(written: text, confirmed: false, readObserved: false,
+                           memory: nil, restoration: restoration == .failed ? .failed : .restored)
         }
-        // A read arrived: finish the PasteReadWait lease and restore on a detached background task (still keeping `restoring`
-        // active for quit safety and serialized ahead of any next paste).
+        // A post-key read arrived: finish the PasteReadWait lease and restore on a detached background task (still keeping
+        // `restoring` active for quit safety and serialized ahead of any next paste).
         handedOffRestoration = true
         pendingRestorationTask = Task { @MainActor in
             defer {
@@ -352,7 +366,7 @@ final class CompatibilityPaste {
             withExtendedLifetime(offered) {}
             if restoration == .failed { onRestoreFailed?() }
         }
-        return .pasted(written: text, confirmed: false, readObserved: true, memory: nil, clipboardRestored: true)
+        return .pasted(written: text, confirmed: false, readObserved: true, memory: nil, restoration: .pending)
     }
 
     static let privateClipboardCleared = "Your clipboard held private or temporary content, so Within cleared it rather than put it back."
@@ -366,12 +380,14 @@ final class CompatibilityPaste {
         }
     }
 
-    /// Waits until any app reads the staged words (returning true right away) or the longest paste read wait expires.
-    private static func waitForFirstRead(of offered: OfferedWords, pressed: ContinuousClock.Instant) async -> Bool {
+    /// Waits until an app reads the staged words at or after `pressed` (returning true right away) or the wait expires.
+    /// Reads observed before `pressed` (such as a clipboard manager polling right after staging) do not count as a paste read.
+    private static func waitForReadAfterPress(of offered: OfferedWords, pressed: ContinuousClock.Instant) async -> Bool {
         await Task.detached {
             let deadline = pressed.advanced(by: PasteReadWait.longest)
             while true {
-                if !offered.readTimes().isEmpty { return true }
+                let reads = offered.readTimes()
+                if reads.contains(where: { $0 >= pressed }) { return true }
                 if ContinuousClock.now >= deadline { return false }
                 try? await Task.sleep(for: .milliseconds(15))
             }
@@ -400,8 +416,9 @@ final class OfferedWords: NSObject, NSPasteboardItemDataProvider, @unchecked Sen
     private var reads: [ContinuousClock.Instant] = []
     init(_ text: String) { self.text = text }
     func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
-        lock.withLock { reads.append(.now) }
-        item.setString(text, forType: type)
+        if item.setString(text, forType: type) {
+            lock.withLock { reads.append(.now) }
+        }
     }
     func pasteboardFinishedWithDataProvider(_ pasteboard: NSPasteboard) {}
     func readTimes() -> [ContinuousClock.Instant] { lock.withLock { reads } }

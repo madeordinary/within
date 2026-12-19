@@ -66,7 +66,9 @@ final class CaptureEngine {
             let format = input.outputFormat(forBus: 0)
             guard inputFormat.sampleRate > 0, format.channelCount > 0, format.sampleRate >= 8000, format.sampleRate <= 192000,
                   format.commonFormat == .pcmFormatFloat32, !format.isInterleaved else { throw CaptureFailure.format }
-            let safeChannel = min(max(0, channelIndex), Int(format.channelCount) - 1)
+            // Never silently record a different channel than the user selected.
+            guard channelIndex >= 0, channelIndex < Int(format.channelCount) else { throw CaptureFailure.format }
+            let chosenChannel = channelIndex
             sampleRate = format.sampleRate
             let ring = AudioRing(capacity: limits.ringCapacity(sampleRate: sampleRate), sampleLimit: limits.sampleLimit(sampleRate: sampleRate),
                                  sampleRate: sampleRate)
@@ -74,8 +76,8 @@ final class CaptureEngine {
             input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
                 // The real-time callback copies only the chosen channel into a fixed C ring.
                 // No actors, file I/O, heap work, logs, or queued Task per callback.
-                guard let channels = buffer.floatChannelData, safeChannel < Int(buffer.format.channelCount) else { return }
-                _ = ring.push(channels[safeChannel], count: Int(buffer.frameLength))
+                guard let channels = buffer.floatChannelData, chosenChannel < Int(buffer.format.channelCount) else { return }
+                _ = ring.push(channels[chosenChannel], count: Int(buffer.frameLength))
             }
             tapInstalled = true
             didReach(.audioTapInstalled)
@@ -95,20 +97,21 @@ final class CaptureEngine {
                         inputFormatUnchanged: input.inputFormat(forBus: 0).isEqual(inputFormat),
                         tapFormatUnchanged: currentFormat.isEqual(format))
                     self.lastConfigurationChange = observation
-                    // If the input device itself is unchanged, alive, and still at the same sample rate (e.g. an
-                    // output-only route change like headphones plugging in), rebuild the tap on the same device
-                    // instead of killing the dictation. Never switch devices or sample rates mid-session.
+                    // If the input device itself is unchanged, alive, and still has the exact same format/channels
+                    // (e.g. an output-only route change like headphones plugging in), rebuild the tap on the same
+                    // device and re-verify the route after restarting. Never silently switch devices or channels.
                     if !engine.isRunning, device == initialDevice, alive,
-                       abs(currentFormat.sampleRate - format.sampleRate) < 1.0,
-                       currentFormat.channelCount > 0, currentFormat.commonFormat == .pcmFormatFloat32,
-                       !currentFormat.isInterleaved, let activeRing = self.ring, activeRing.status == 0 {
-                        let channel = min(max(0, channelIndex), Int(currentFormat.channelCount) - 1)
+                       currentFormat.isEqual(format),
+                       chosenChannel < Int(currentFormat.channelCount),
+                       let activeRing = self.ring, activeRing.status == 0 {
                         input.removeTap(onBus: 0)
                         input.installTap(onBus: 0, bufferSize: 1024, format: currentFormat) { buffer, _ in
-                            guard let channels = buffer.floatChannelData, channel < Int(buffer.format.channelCount) else { return }
-                            _ = activeRing.push(channels[channel], count: Int(buffer.frameLength))
+                            guard let channels = buffer.floatChannelData, chosenChannel < Int(buffer.format.channelCount) else { return }
+                            _ = activeRing.push(channels[chosenChannel], count: Int(buffer.frameLength))
                         }
-                        if (try? engine.start()) != nil, engine.isRunning { return }
+                        if (try? engine.start()) != nil, engine.isRunning,
+                           input.audioUnit.flatMap({ Self.currentDevice($0) }) == initialDevice,
+                           Self.deviceIsAvailable(initialDevice) { return }
                     }
                     if observation.requiresStop { self.preventReuse(); self.onConfigurationChanged?() }
                 }
