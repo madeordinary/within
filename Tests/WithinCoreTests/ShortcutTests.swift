@@ -34,8 +34,52 @@ final class ShortcutTests: XCTestCase {
         XCTAssertFalse(DictationShortcut(keyCode: 48, modifiers: DictationShortcut.control, keyLabel: "Tab").isValid)
         XCTAssertTrue(DictationShortcut.controlShiftSpace.isValid)
         XCTAssertTrue(DictationShortcut.controlShiftD.isValid)
+        XCTAssertTrue(DictationShortcut(keyCode: 49, modifiers: DictationShortcut.option, keyLabel: "Space").isValid)
+        XCTAssertTrue(DictationShortcut(keyCode: 105, modifiers: 0, keyLabel: "F13").isValid)
+        XCTAssertEqual(DictationShortcut(keyCode: 105, modifiers: 0, keyLabel: "F13").displayName, "F13")
         XCTAssertEqual(DictationShortcut.controlShiftD.accessibilityName, "Control Shift D")
         XCTAssertEqual(DictationShortcut.restored(from: nil, legacyAlternate: false), .controlShiftSpace)
+    }
+    func testHoldCannotStopIndependentlyStartedRecording() {
+        var gesture = ShortcutGesture()
+        // Menu or Practice button already started a recording: pressing and releasing Hold must not stop it.
+        XCTAssertNil(gesture.down(mode: .hold, isActive: true))
+        XCTAssertNil(gesture.up())
+        // Afterwards a normal Hold starts and stops normally.
+        XCTAssertEqual(gesture.down(mode: .hold, isActive: false), .start)
+        XCTAssertEqual(gesture.up(), .stop)
+    }
+    func testHybridModeTapsToToggleAndHoldsToTalk() {
+        var gesture = ShortcutGesture()
+        // Quick tap starts and stays running after release; second press stops.
+        XCTAssertEqual(gesture.down(mode: .hybrid, isActive: false), .start)
+        XCTAssertNil(gesture.up(heldLongEnough: false))
+        XCTAssertEqual(gesture.down(mode: .hybrid, isActive: true), .stop)
+        XCTAssertNil(gesture.up(heldLongEnough: false))
+        // Deliberate hold starts and stops on release.
+        XCTAssertEqual(gesture.down(mode: .hybrid, isActive: false), .start)
+        XCTAssertEqual(gesture.up(heldLongEnough: true), .stop)
+    }
+    func testResetClearsLatchedGestureOutsideActiveRecording() {
+        var gesture = ShortcutGesture()
+        XCTAssertEqual(gesture.down(mode: .hold, isActive: false), .start)
+        gesture.reset()
+        // Even without a delivered key-up, next press works cleanly.
+        XCTAssertEqual(gesture.down(mode: .hold, isActive: false), .start)
+        XCTAssertEqual(gesture.up(), .stop)
+    }
+    func testInterruptIfArmingDoesNotCancelActiveModifierHold() {
+        var gesture = ModifierShortcutGesture()
+        gesture.down(isAlone: true)
+        gesture.interruptIfArming()
+        XCTAssertNil(gesture.activateIfStillHeld())
+        XCTAssertNil(gesture.up())
+        gesture.down(isAlone: true)
+        XCTAssertEqual(gesture.activateIfStillHeld(), .press)
+        // Once active, scrolling or clicking calls interruptIfArming and must NOT discard the active hold.
+        gesture.interruptIfArming()
+        XCTAssertTrue(gesture.isActive)
+        XCTAssertEqual(gesture.up(), .release)
     }
     func testModifierHoldAndMissedReleaseRearm() {
         var gesture = ModifierShortcutGesture()

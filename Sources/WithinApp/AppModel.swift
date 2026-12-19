@@ -188,6 +188,7 @@ final class AppModel: ObservableObject {
     private lazy var shortcut = ShortcutManager()
     private var gesture = ShortcutGesture()
     private var shortcutActivationID: UUID?
+    private var shortcutDownAt: ContinuousClock.Instant?
     private var shortcutRegistrationPending = false
     private var target: AccessibilityTarget?
     private var initialBlock: RecoveryReason? { didSet { updateTypingHint() } }
@@ -460,23 +461,39 @@ final class AppModel: ObservableObject {
             Task { @MainActor in self?.pruneHistory(); self?.pruneMeetings() }
         }
         shortcut.activationMode = { [weak self] in self?.mode ?? .hold }
-        shortcut.onDown = { [weak self] pressedAt in self?.shortcutPressed(at: pressedAt) }
+        shortcut.onDown = { [weak self] pressedAt in
+            guard let self else { return }
+            shortcutDownAt = .now
+            shortcutPressed(at: pressedAt)
+        }
         shortcut.onUp = { [weak self] in
             guard let self else { return }
-            if gesture.up() == .stop { stop(cause: .hotKeyRelease) }
+            let heldLongEnough = dictationShortcut.isModifierOnly
+                || (shortcutDownAt.map { ContinuousClock.now >= $0.advanced(by: .milliseconds(250)) } ?? true)
+            shortcutDownAt = nil
+            let action = gesture.up(heldLongEnough: heldLongEnough)
+            if action == .stop {
+                if let shortcutActivationID, session.isCurrent(shortcutActivationID) {
+                    stop(cause: .hotKeyRelease)
+                }
+            } else if mode == .hybrid {
+                // Quick tap in hybrid mode: keep recording hands-free until the next press.
+                fromHoldShortcut = false
+            }
             shortcutActivationID = nil
             if shortcutRegistrationPending { registerShortcut() }
         }
         shortcut.onTap = { [weak self] pressedAt in
-            guard let self, mode == .toggle, !editingShortcut else { return }
-            shortcut.onDown?(pressedAt); shortcut.onUp?()
+            guard let self, mode == .toggle || mode == .hybrid, !editingShortcut else { return }
+            shortcutPressed(at: pressedAt, fromTap: true)
+            _ = gesture.up(heldLongEnough: false)
         }
         shortcut.onInterrupted = { [weak self] in
             guard let self else { return }
             if let shortcutActivationID, session.isCurrent(shortcutActivationID), isActive {
                 cancel(reason: "Shortcut changed to a key combination. Recording canceled.", cause: .shortcutInterrupted)
             }
-            _ = gesture.up(); shortcutActivationID = nil
+            gesture.reset(); shortcutActivationID = nil; shortcutDownAt = nil
         }
         capture.onConfigurationChanged = { [weak self] in
             guard let self else { return }
@@ -650,22 +667,31 @@ final class AppModel: ObservableObject {
     }
 
     /// The dictation shortcut went down. Another capture refuses it with its own reason.
-    func shortcutPressed(at eventUptime: TimeInterval? = nil) {
+    func shortcutPressed(at eventUptime: TimeInterval? = nil, fromTap: Bool = false) {
         guard !editingShortcut, !insertingLast else { return }
         guard !isRecordingNote else { refuseDictationDuringNote(); return }
         guard !meetings.isOpen else { refuseDictationDuringMeeting(); return }
-        switch gesture.down(mode: mode, isActive: isActive) {
+        // A modifier tap in hybrid mode acts as toggle so a quick tap starts hands-free or stops an active session.
+        let effectiveMode: ActivationMode = fromTap ? .toggle : mode
+        switch gesture.down(mode: effectiveMode, isActive: isActive) {
         case .start:
-            start(practice: startsInPractice, fromShortcut: true, eventUptime: eventUptime)
-            shortcutActivationID = isActive ? session.id : nil
-        case .stop: shortcutActivationID = nil; stop(cause: .togglePress)
+            start(practice: startsInPractice, fromShortcut: true, fromTap: fromTap, eventUptime: eventUptime)
+            if isActive {
+                shortcutActivationID = session.id
+            } else {
+                // Start was refused (setup, busy, protected field, etc.): reset gesture so a dropped release can't latch it.
+                gesture.reset(); shortcutActivationID = nil; shortcutDownAt = nil
+            }
+        case .stop:
+            shortcutActivationID = nil; shortcutDownAt = nil
+            stop(cause: .togglePress)
         case nil: break
         }
     }
     func startFromCurrentWindow() {
         start(practice: startsInPractice)
     }
-    func start(practice: Bool, fromShortcut: Bool = false, eventUptime: TimeInterval? = nil) {
+    func start(practice: Bool, fromShortcut: Bool = false, fromTap: Bool = false, eventUptime: TimeInterval? = nil) {
         guard !editingShortcut, !insertingLast else { return }
         guard !isRecordingNote else { refuseDictationDuringNote(); return }
         guard !meetings.isOpen else { refuseDictationDuringMeeting(); return }
@@ -695,7 +721,8 @@ final class AppModel: ObservableObject {
         }
         // A new dictation replaces the last one's result on the pill.
         clearPillOutcome()
-        startupDiagnostics.begin(trigger: fromShortcut ? (mode == .hold ? .holdShortcut : .tapShortcut) : .control,
+        let holdTrigger = fromShortcut && !fromTap && (mode == .hold || mode == .hybrid)
+        startupDiagnostics.begin(trigger: fromShortcut ? (holdTrigger ? .holdShortcut : .tapShortcut) : .control,
             practice: practice, at: requestedAt, recognitionDelay: recognitionDelay)
         startupDiagnostics.mark(.permissionsReady)
         // The pending words' field stays watched until they move, so a start that stops short still offers Return.
@@ -704,7 +731,7 @@ final class AppModel: ObservableObject {
         target = nil; initialBlock = nil; pendingCapture = nil; pasteWithoutField = nil; blockedAppName = nil; forcedRecovery = nil
         stoppedEarly = false
         pasteChosenForSession = false; pasteWithoutFieldLeft = false; pasteWouldHelp = false; sessionPasteFallback = compatibilityPaste
-        fromHoldShortcut = fromShortcut && mode == .hold
+        fromHoldShortcut = holdTrigger
         audioFlowing = false
         if !practice {
             let front = frontAtShortcut
@@ -796,6 +823,11 @@ final class AppModel: ObservableObject {
                 if let target, target.evidence(forCompatibilityPaste: pasteChosenForSession).blockReason != nil { throw CaptureFailure.targetChanged }
                 if let plan = pasteWithoutField, pasteWithoutFieldLeft || plan.quickBlockReason() != nil { throw CaptureFailure.targetChanged }
                 startupDiagnostics.mark(.targetRechecked)
+                // Final check before opening the microphone: if a Hold shortcut was already released during model prep, don't start capture.
+                if fromHoldShortcut && mode == .hold && !previewMode && !shortcut.isHeld(dictationShortcut) {
+                    gesture.reset(); shortcutActivationID = nil; shortcutDownAt = nil
+                    throw CancellationError()
+                }
                 // Mute before capture starts so initial buffers don't pick up playing media.
                 if !practice { muteOutputIfNeeded() }
                 let ring = try capture.start(deviceUID: microphoneUID) { self.startupDiagnostics.mark($0) }
@@ -890,6 +922,7 @@ final class AppModel: ObservableObject {
             recordTiming(outcome, audioSeconds: capturedSeconds)
             if unloadAfterSession { await speech.unload(); capture.preventReuse(); unloadAfterSession = false }
             shortcut.stopEscapeMonitor()
+            if !previewMode && !shortcut.isHeld(dictationShortcut) { gesture.reset(); shortcutActivationID = nil; shortcutDownAt = nil }
             workerBusy = false; worker = nil; notify()
         }
     }
@@ -943,9 +976,14 @@ final class AppModel: ObservableObject {
                     nextSafetyCheck = .now.advanced(by: .milliseconds(50))
                     if retryPendingCapture(duringRecording: true) { return }
                     if fromHoldShortcut {
-                        let chord = shortcut.chordState(dictationShortcut)
-                        if gesture.poll(chordHeld: shortcut.isHeld(dictationShortcut)) == .stop {
-                            stop(cause: .holdWatchdog, hardwareChord: chord); return
+                        // In hybrid chord mode, wait past the 250 ms tap threshold before polling as a missed hold release.
+                        let readyForHoldWatchdog = mode == .hold || dictationShortcut.isModifierOnly
+                            || (shortcutDownAt.map { ContinuousClock.now >= $0.advanced(by: .milliseconds(250)) } ?? true)
+                        if readyForHoldWatchdog {
+                            let chord = shortcut.chordState(dictationShortcut)
+                            if gesture.poll(chordHeld: shortcut.isHeld(dictationShortcut)) == .stop {
+                                stop(cause: .holdWatchdog, hardwareChord: chord); return
+                            }
                         }
                     } else {
                         // A toggle press whose release never arrived would swallow the press meant to stop.
@@ -1002,6 +1040,7 @@ final class AppModel: ObservableObject {
         restoreOutputIfNeeded()
         if !isRecordingNote { recordStop(cause) }
         worker?.cancel(); session.cancel(); trial.discard(); releaseTarget()
+        gesture.reset(); shortcutActivationID = nil; shortcutDownAt = nil
         recoveryReason = nil; recoveryDetail = ""; recoveryAppName = nil; level = 0; message = reason
         dismissRecovery?(); notify(); announce(message)
         // A fault, not a choice: the pill says so, as it does for other failures.
@@ -3253,6 +3292,7 @@ final class AppModel: ObservableObject {
             target?.markFocusChanged(); dismissRecovery?()
             message = "Your pending words are still here. Review when you’re ready."; notify()
         }
+        gesture.reset(); shortcutActivationID = nil; shortcutDownAt = nil
         requestUnload()
     }
     /// After unlock or wake: a meeting a boundary paused says so now, once, rather than while the screen locked.

@@ -193,7 +193,11 @@ struct MainView: View {
         if model.activeCapture == .meeting { return "Dictation is off until you finish the meeting." }
         switch model.phase {
         case .preparing: return model.isPracticeSession ? "Your words will appear in the practice area below." : "Your words will go to the text field you chose."
-        case .recording: return model.mode == .hold ? "Release your shortcut to finish, or Escape to cancel." : "Press your shortcut again to finish, or Escape to cancel."
+        case .recording:
+            if model.isRecordingNote { return "Speak into your note. Choose Stop in Notes when you’re done." }
+            return model.mode == .hold ? "Release your shortcut to finish, or Escape to cancel."
+                : model.mode == .hybrid ? "Release or press your shortcut again to finish, or Escape to cancel."
+                : "Press your shortcut again to finish, or Escape to cancel."
         case .transcribing: return model.isPracticeSession ? "Your practice words are finishing on this Mac." : "Keep your cursor in place while transcription finishes."
         case .recovery: return model.heldWords.count < AppModel.heldWordsLimit
             ? "Your words are still here. Review them, or use your shortcut to start another dictation."
@@ -337,7 +341,7 @@ struct HomeSectionTitle: View {
 struct HomeSetupLine: View {
     @ObservedObject var model: AppModel
     static func summary(_ model: AppModel) -> String {
-        [model.shortcutLabel + (model.mode == .hold ? ", hold to talk" : ", press to start"), model.microphoneName,
+        [model.shortcutLabel + (model.mode == .hold ? ", hold to talk" : model.mode == .hybrid ? ", tap or hold" : ", press to start"), model.microphoneName,
          model.cleanupEnabled ? "Clean up my words on" : nil].compactMap { $0 }.joined(separator: " · ")
     }
     var body: some View {
@@ -830,7 +834,9 @@ struct PracticeView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             if !embedded { Text("Try your first words.").font(Typography.display(28)) }
-            Text(model.mode == .hold ? "With this practice area open and Within active, hold \(model.shortcutLabel), speak, then release. Or choose Start practice below." : "With this practice area open and Within active, press \(model.shortcutLabel) to start and again to finish. Or choose Start practice below.")
+            Text(model.mode == .hold ? "With this practice area open and Within active, hold \(model.shortcutLabel), speak, then release. Or choose Start practice below."
+                 : model.mode == .hybrid ? "With this practice area open and Within active, tap \(model.shortcutLabel) to start and stop, or hold while speaking. Or choose Start practice below."
+                 : "With this practice area open and Within active, press \(model.shortcutLabel) to start and again to finish. Or choose Start practice below.")
                 .font(.system(size: 13)).foregroundStyle(Palette.secondary)
             if !embedded {
                 MicrophoneControls(model: model)

@@ -112,6 +112,7 @@ func nativeChecks(to output: URL) throws {
         && !ShortcutManager.modifierIsDown(keyCode: 59, eventFlags: 0x42000)
         && !ShortcutManager.modifierIsDown(keyCode: 62, eventFlags: 0x40001)
         && ShortcutManager.modifierIsDown(keyCode: 59, eventFlags: 0x40001)
+        && ShortcutManager.modifierIsDown(keyCode: 59, eventFlags: 0x40000) // Remapped Caps Lock→Control without hardware side bit.
     var recordedShortcut: DictationShortcut?
     var recorderReleased = false
     let recorder = ShortcutCaptureNSView { value, released, _ in recordedShortcut = value; recorderReleased = released }

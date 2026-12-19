@@ -33,8 +33,9 @@ struct ActivationControls: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
-                modeOption(.hold, title: "Hold to talk", detail: "Hold the shortcut while speaking. Release to finish.")
+                modeOption(.hold, title: "Hold to talk", detail: "Hold while speaking. Release to finish.")
                 modeOption(.toggle, title: "Press to start / stop", detail: "Press once to start and again to finish.")
+                modeOption(.hybrid, title: "Tap or hold", detail: "Tap to toggle hands-free, or hold while speaking.")
             }.disabled(model.workerBusy || model.phase != .ready)
                 .accessibilityElement(children: .contain).accessibilityLabel("Recording gesture")
             ShortcutControl(model: model)
@@ -107,7 +108,7 @@ struct ShortcutRecorderView: View {
                 Text(candidate?.displayName ?? "Press your shortcut")
                     .font(.system(size: 22, weight: .medium, design: .monospaced))
                     .accessibilityHidden(true)
-                Text(keysReleased ? hint : "Release all keys to use this shortcut.")
+                Text(keysReleased || candidate == nil ? hint : "Release all keys to use this shortcut.")
                     .font(.system(size: 12)).foregroundStyle(Palette.secondary).multilineTextAlignment(.center)
                     .accessibilityHidden(true)
             }.frame(maxWidth: .infinity, minHeight: 105).padding(16)
@@ -144,7 +145,8 @@ final class ShortcutCaptureNSView: NSView {
     private var candidate: DictationShortcut?
     private var modifierCandidate: UInt16?
     private var sawKey = false
-    private var keyIsDown = false
+    private var pressedKeyCodes: Set<UInt16> = []
+    private var keyIsDown: Bool { !pressedKeyCodes.isEmpty }
     private var invalidCombination = false
     private var lastAnnouncement: String?
     private var released = true
@@ -186,7 +188,7 @@ final class ShortcutCaptureNSView: NSView {
         return true
     }
     private func resetGesture() {
-        sawKey = false; keyIsDown = false; modifierCandidate = nil; invalidCombination = false
+        sawKey = false; pressedKeyCodes.removeAll(); modifierCandidate = nil; invalidCombination = false
     }
     override func draw(_ dirtyRect: NSRect) {
         guard window?.firstResponder === self else { return }
@@ -272,7 +274,7 @@ final class ShortcutCaptureNSView: NSView {
             return
         }
         guard !event.isARepeat else { return }
-        sawKey = true; keyIsDown = true
+        sawKey = true; pressedKeyCodes.insert(event.keyCode)
         let special: [UInt16: String] = [49: "Space", 36: "Return", 48: "Tab", 51: "Delete", 123: "←", 124: "→", 125: "↓", 126: "↑",
             122: "F1", 120: "F2", 99: "F3", 118: "F4", 96: "F5", 97: "F6", 98: "F7", 100: "F8", 101: "F9", 109: "F10", 103: "F11", 111: "F12",
             105: "F13", 107: "F14", 113: "F15", 106: "F16", 64: "F17", 79: "F18", 80: "F19", 90: "F20",
@@ -283,11 +285,11 @@ final class ShortcutCaptureNSView: NSView {
         let binding = DictationShortcut(keyCode: event.keyCode, modifiers: modifiers(event), keyLabel: label)
         candidate = binding.isValid ? binding : nil
         invalidCombination = !binding.isValid
-        publish(released: false, explanation: binding.isValid ? "Release all keys to use this shortcut." : "Use Control or Command with a key that isn’t reserved for editing or macOS. Escape cancels.")
+        publish(released: false, explanation: binding.isValid ? "Release all keys to use this shortcut." : "Use Control or Command with a non-reserved key, Option + Space, F13–F19, or a single modifier key. Escape cancels.")
     }
     override func keyUp(with event: NSEvent) {
-        keyIsDown = false
-        let released = modifiers(event) == 0
+        pressedKeyCodes.remove(event.keyCode)
+        let released = modifiers(event) == 0 && !keyIsDown
         publish(released: released)
         if released { sawKey = false; modifierCandidate = nil; invalidCombination = false }
     }
@@ -301,11 +303,10 @@ final class ShortcutCaptureNSView: NSView {
         }
         if event.keyCode == 63 || event.keyCode == 57 {
             candidate = nil; modifierCandidate = nil; invalidCombination = true
-            publish(released: false, explanation: "Fn/Globe and Caps Lock aren’t supported here. Choose another key.")
+            let allUp = modifiers(event) == 0 && !keyIsDown && !event.modifierFlags.contains(.function)
+            publish(released: allUp, explanation: "Fn/Globe and Caps Lock aren’t supported here. Try Right Option, Right Command, Option + Space, or Control + Shift + Space.")
             // Once everything is up, the next key starts fresh; the explanation stays until then.
-            if modifiers(event) == 0 && !keyIsDown && !event.modifierFlags.contains(.function) {
-                sawKey = false; invalidCombination = false
-            }
+            if allUp { sawKey = false; invalidCombination = false }
             return
         }
         let flags = modifiers(event)
@@ -615,7 +616,7 @@ struct HelpView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 Text("A little help with Within.").font(Typography.display(30)).accessibilityAddTraits(.isHeader)
-                help("Start with your cursor", icon: "cursorarrow", text: "Choose an editable field in another app, then use \(model.shortcutLabel). \(model.mode == .hold ? "Hold while speaking and release to finish." : "Press once to start and again to finish.") Escape cancels without transcribing.")
+                help("Start with your cursor", icon: "cursorarrow", text: "Choose an editable field in another app, then use \(model.shortcutLabel). \(model.mode == .hold ? "Hold while speaking and release to finish." : model.mode == .hybrid ? "Tap to start and stop hands-free, or hold while speaking and release to finish." : "Press once to start and again to finish.") Escape cancels without transcribing.")
                 help("Try it here first", icon: "waveform", text: "Expand Try dictation here at the bottom of Home. Opening the practice area does not record; choose Start practice or use the shortcut while the area is open and Within is active. Your practice words stay until you clear them or quit.")
                 Button("Try dictation") { model.showPractice?() }.disabled(model.workerBusy)
                 help("When words need review", icon: "text.bubble", text: "In apps Within can’t type into, such as ChatGPT, it pastes instead (Settings → Privacy → Paste when Within can’t type directly, on unless you turn it off); the pill says Inserted when Within sees the words arrive and Pasted when it can’t tell. If the destination changes or Within can’t insert at all, it keeps your words without opening its window: the pill says Not inserted, and clicking it opens them. Return rechecks the original field. Copy uses the clipboard only when you choose it. Closing recovery keeps pending words in memory; Discard removes them after confirmation.")

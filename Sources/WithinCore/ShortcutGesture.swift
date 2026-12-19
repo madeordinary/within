@@ -1,6 +1,6 @@
 import Foundation
 
-public enum ActivationMode: String, CaseIterable, Sendable { case hold, toggle }
+public enum ActivationMode: String, CaseIterable, Sendable { case hold, toggle, hybrid }
 public enum ShortcutAction: Equatable { case start, stop }
 
 /// Only the deliberately chosen shortcut is stored, never a stream of keyboard events.
@@ -23,11 +23,17 @@ public struct DictationShortcut: Codable, Equatable, Sendable {
          58: "Left Option", 61: "Right Option", 59: "Left Control", 62: "Right Control"][code]
     }
     public var isModifierOnly: Bool { modifiers == 0 && Self.modifierName(for: keyCode) != nil }
+    /// Standalone non-typing function keys F13–F19.
+    public static let standaloneFunctionKeys: Set<UInt16> = [105, 107, 113, 106, 64, 79, 80]
     public var isValid: Bool {
         guard keyCode <= 126, modifiers <= 15, !keyLabel.isEmpty, keyLabel.count <= 24,
               !keyLabel.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { return false }
         // Shift, Left Command and Left Option are too entangled with ordinary typing.
         if isModifierOnly { return [59, 62, 61, 54].contains(keyCode) }
+        // Dedicated F13–F19 keys can be used alone without interfering with typing.
+        if modifiers == 0 && Self.standaloneFunctionKeys.contains(keyCode) { return true }
+        // Option + Space is a popular dictation chord that doesn't conflict with typing letters.
+        if keyCode == 49 && modifiers == Self.option { return true }
         // Ordinary typing, Escape, Caps Lock and Fn/Globe are not assignable here.
         guard Self.modifierName(for: keyCode) == nil && ![53, 57, 63].contains(keyCode),
               modifiers & (Self.command | Self.control) != 0 else { return false }
@@ -42,11 +48,13 @@ public struct DictationShortcut: Codable, Equatable, Sendable {
     }
     public var displayName: String {
         if isModifierOnly { return Self.modifierName(for: keyCode)! }
+        if modifiers == 0 { return keyLabel }
         return [(Self.control, "⌃"), (Self.option, "⌥"), (Self.shift, "⇧"), (Self.command, "⌘")]
             .filter { modifiers & $0.0 != 0 }.map(\.1).joined(separator: " ") + " " + keyLabel
     }
     public var accessibilityName: String {
         if isModifierOnly { return displayName }
+        if modifiers == 0 { return keyLabel }
         return [(Self.control, "Control"), (Self.option, "Option"), (Self.shift, "Shift"), (Self.command, "Command")]
             .filter { modifiers & $0.0 != 0 }.map(\.1).joined(separator: " ") + " " + keyLabel
     }
@@ -64,6 +72,7 @@ public struct ModifierShortcutGesture {
     private var state: State = .idle
     public init() {}
     public var isArmed: Bool { state == .armed }
+    public var isActive: Bool { state == .active }
     public mutating func down(isAlone: Bool) {
         guard state == .idle else { return }
         state = isAlone ? .armed : .blocked
@@ -78,6 +87,10 @@ public struct ModifierShortcutGesture {
         if state != .idle { state = .blocked }
         return wasActive ? .cancel : nil
     }
+    /// Blocks an arming modifier press (e.g. Cmd+Click or Option+Scroll) without canceling an already-active recording.
+    public mutating func interruptIfArming() {
+        if state == .armed { state = .blocked }
+    }
     public mutating func up(observed: Bool = true) -> ModifierShortcutAction? {
         defer { state = .idle }
         if state == .active { return .release }
@@ -87,29 +100,55 @@ public struct ModifierShortcutGesture {
 
 /// Repeated key-downs never start another recording. A mode change is effective
 /// only after release, so changing preferences cannot strand a held session.
+/// Tracks whether this press actually started the session so a Hold shortcut
+/// can never stop an independently started (menu/Practice) recording.
 public struct ShortcutGesture {
     private var heldMode: ActivationMode?
+    private var ownsSession = false
     public init() {}
     public mutating func down(mode: ActivationMode, isActive: Bool) -> ShortcutAction? {
         guard heldMode == nil else { return nil }
         heldMode = mode
-        if mode == .toggle { return isActive ? .stop : .start }
-        return isActive ? nil : .start
+        switch mode {
+        case .toggle:
+            ownsSession = false
+            return isActive ? .stop : .start
+        case .hold:
+            ownsSession = !isActive
+            return isActive ? nil : .start
+        case .hybrid:
+            if isActive {
+                ownsSession = false
+                return .stop
+            }
+            ownsSession = true
+            return .start
+        }
     }
-    public mutating func up() -> ShortcutAction? {
-        defer { heldMode = nil }
-        return heldMode == .hold ? .stop : nil
+    public mutating func up(heldLongEnough: Bool = true) -> ShortcutAction? {
+        let mode = heldMode, owned = ownsSession
+        heldMode = nil; ownsSession = false
+        switch mode {
+        case .hold: return owned ? .stop : nil
+        case .hybrid: return (owned && heldLongEnough) ? .stop : nil
+        case .toggle, nil: return nil
+        }
+    }
+    /// Clears any armed gesture after a refused start, cancellation, or system boundary.
+    public mutating func reset() {
+        heldMode = nil; ownsSession = false
     }
     /// Recover a missed key-up through the same transition as a delivered one.
     /// Clear the held gesture as well as stopping capture so the next press works.
     public mutating func poll(chordHeld: Bool) -> ShortcutAction? {
         guard !chordHeld else { return nil }
-        return up()
+        return up(heldLongEnough: true)
     }
-    /// A toggle press whose release macOS never delivered: once the chord is up, forget it, so the next press stops
-    /// the recording instead of being taken for a repeat. Nothing starts or stops here.
+    /// A toggle or non-owning press whose release macOS never delivered: once the chord is up, forget it, so the next
+    /// press works instead of being taken for a repeat. Nothing starts or stops here.
     public mutating func clearMissedToggleRelease(chordHeld: Bool) {
-        if heldMode == .toggle, !chordHeld { heldMode = nil }
+        guard !chordHeld else { return }
+        if heldMode == .toggle || !ownsSession { heldMode = nil; ownsSession = false }
     }
 }
 

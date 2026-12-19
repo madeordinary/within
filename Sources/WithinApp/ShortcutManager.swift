@@ -6,6 +6,7 @@ import WithinCore
 final class ShortcutManager {
     private var reference: EventHotKeyRef?
     private var handler: EventHandlerRef?
+    private var handlerInstalled = false
     var onDown: ((TimeInterval) -> Void)?
     var onUp: (() -> Void)?
     var onTap: ((TimeInterval) -> Void)?
@@ -21,8 +22,15 @@ final class ShortcutManager {
     private var modifierPressedAt: TimeInterval = 0
     private var modifierMode: ActivationMode = .hold
     private var missingReleaseSince: TimeInterval?
-    // A deliberate solo hold arms sooner. Toggle still accepts the same range of short taps.
-    private var modifierArmDelay: TimeInterval { modifierMode == .hold ? 0.18 : 0.35 }
+    // Hold arms quickly (180 ms); Hybrid gives a slightly wider tap window (250 ms) before switching to hold-to-talk;
+    // Toggle accepts any clean solo press up to 1.5 s so deliberate presses >350 ms aren't silently eaten.
+    private var modifierArmDelay: TimeInterval {
+        switch modifierMode {
+        case .hold: 0.18
+        case .hybrid: 0.25
+        case .toggle: 1.5
+        }
+    }
     private var escapeMonitor: Any?
     private var escapeReference: EventHotKeyRef?
     private var onEscape: (() -> Void)?
@@ -33,7 +41,7 @@ final class ShortcutManager {
     init() {
         var events = [EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
                       EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased))]
-        InstallEventHandler(GetApplicationEventTarget(), { _, event, context -> OSStatus in
+        handlerInstalled = InstallEventHandler(GetApplicationEventTarget(), { _, event, context -> OSStatus in
             guard let event, let context else { return OSStatus(eventNotHandledErr) }
             var key = EventHotKeyID()
             guard GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &key) == noErr,
@@ -50,7 +58,7 @@ final class ShortcutManager {
                 }
             }
             return noErr
-        }, events.count, &events, Unmanaged.passUnretained(self).toOpaque(), &handler)
+        }, events.count, &events, Unmanaged.passUnretained(self).toOpaque(), &handler) == noErr
     }
     func unregisterDictation() {
         registrationID &+= 1
@@ -86,6 +94,7 @@ final class ShortcutManager {
             if modifierPressed { armModifierTimer(binding) }
             return modifierGlobalMonitor != nil
         }
+        guard handlerInstalled else { return false }
         var flags: UInt32 = 0
         if binding.modifiers & DictationShortcut.command != 0 { flags |= UInt32(cmdKey) }
         if binding.modifiers & DictationShortcut.option != 0 { flags |= UInt32(optionKey) }
@@ -97,26 +106,34 @@ final class ShortcutManager {
         let modifierCodes: [CGKeyCode] = [54, 55, 56, 60, 58, 61, 59, 62, 63]
         return modifierCodes.filter { $0 != binding.keyCode }.allSatisfy { !CGEventSource.keyState(.hidSystemState, key: $0) }
     }
-    // Per-event side bits from IOKit/hidsystem/IOLLEvent.h. The aggregate Control
-    // bit cannot distinguish releasing Right Control while Left Control is held.
+    // Per-event side bits from IOKit/hidsystem/IOLLEvent.h. The aggregate Control bit cannot distinguish
+    // releasing Right Control while Left Control is held; when neither side bit is set (remapped Caps Lock→Control,
+    // Karabiner, QMK, KVMs), fall back to the aggregate modifier flag so remapped keyboards still work.
     static func modifierIsDown(keyCode: UInt16, eventFlags: UInt) -> Bool {
         let masks: [UInt16: UInt] = [59: 0x1, 56: 0x2, 60: 0x4, 55: 0x8, 54: 0x10, 58: 0x20, 61: 0x40, 62: 0x2000]
         guard let mask = masks[keyCode] else { return false }
-        return eventFlags & mask != 0
+        if eventFlags & mask != 0 { return true }
+        let pair: (UInt, NSEvent.ModifierFlags) = switch keyCode {
+        case 59, 62: (0x1 | 0x2000, .control)
+        case 56, 60: (0x2 | 0x4, .shift)
+        case 55, 54: (0x8 | 0x10, .command)
+        case 58, 61: (0x20 | 0x40, .option)
+        default: (0, [])
+        }
+        return (eventFlags & pair.0 == 0) && NSEvent.ModifierFlags(rawValue: eventFlags).contains(pair.1)
     }
     private func armModifierTimer(_ binding: DictationShortcut) {
         stopModifierTimers()
         // Only polls during the selected key press. No idle keyboard polling.
         let generation = registrationID
-        let timer = Timer(timeInterval: modifierMode == .hold ? 0.03 : 0.05, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: modifierMode == .toggle ? 0.05 : 0.03, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 if self?.registrationID == generation { self?.pollModifier(binding) }
             }
         }
         modifierTimer = timer; RunLoop.main.add(timer, forMode: .common)
-        // One extra check just after the guard ends, so a hold starts at about 180 ms rather than on the next poll.
-        // The 2 ms margin keeps a slightly early wall-clock fire from missing the guard.
-        guard modifierGesture.isArmed else { return }
+        // One extra check just after the guard ends, so a hold/hybrid starts promptly rather than on the next poll.
+        guard modifierGesture.isArmed, modifierMode != .toggle else { return }
         let remaining = max(0, modifierPressedAt + modifierArmDelay - ProcessInfo.processInfo.systemUptime) + 0.002
         let deadline = Timer(fire: Date().addingTimeInterval(remaining), interval: 0, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -132,7 +149,15 @@ final class ShortcutManager {
     private func handleModifier(_ event: NSEvent, binding: DictationShortcut) {
         guard !IsSecureEventInputEnabled() else { resetModifier(); return }
         if event.type != .flagsChanged {
-            emit(modifierGesture.interrupt())
+            // Trackpad scroll momentum from an earlier gesture never counts as an intentional shortcut combo.
+            if event.type == .scrollWheel, !event.momentumPhase.isEmpty { return }
+            // Clicks and scrolling block a modifier press only while arming (e.g. Option-click, Ctrl-scroll zoom).
+            // Once recording is active, scrolling or clicking a document never cancels and discards speech.
+            if event.type == .keyDown {
+                if modifierGesture.isArmed { modifierGesture.interruptIfArming() }
+            } else {
+                modifierGesture.interruptIfArming()
+            }
             return
         }
         let down = Self.modifierIsDown(keyCode: binding.keyCode, eventFlags: event.modifierFlags.rawValue)
@@ -142,12 +167,17 @@ final class ShortcutManager {
             let otherHeld = [UInt16(54), 55, 56, 60, 58, 61, 59, 62].contains {
                 $0 != binding.keyCode && Self.modifierIsDown(keyCode: $0, eventFlags: event.modifierFlags.rawValue)
             }
-            if modifierPressed && (otherHeld || event.modifierFlags.contains(.function)) { emit(modifierGesture.interrupt()) }
+            if modifierPressed && (otherHeld || event.modifierFlags.contains(.function)) {
+                // While arming, a second modifier turns this into a normal shortcut combo; once active, don't discard speech.
+                modifierGesture.interruptIfArming()
+            }
             return
         }
         if down && !modifierPressed {
             modifierPressed = true; modifierPressedAt = event.timestamp
             modifierMode = activationMode?() ?? .hold; missingReleaseSince = nil
+            // Don't arm if a mouse button is already held (e.g. Option-drag).
+            let noMouseHeld = NSEvent.pressedMouseButtons == 0
             let noOtherKey = (UInt16(0)...126).filter { $0 != binding.keyCode && $0 != 57 }
                 .allSatisfy { !CGEventSource.keyState(.hidSystemState, key: $0) }
             // The event's own flags too: a modifier held when it was pressed may be up in hardware by the time a busy
@@ -157,13 +187,15 @@ final class ShortcutManager {
                 $0 != binding.keyCode && Self.modifierIsDown(keyCode: $0, eventFlags: event.modifierFlags.rawValue)
             } || event.modifierFlags.contains(.function)
                 || !event.modifierFlags.intersection([.shift, .control, .option, .command]).subtracting(own).isEmpty
-            modifierGesture.down(isAlone: modifierIsAlone(binding) && noOtherKey && !otherInEvent)
+            modifierGesture.down(isAlone: noMouseHeld && modifierIsAlone(binding) && noOtherKey && !otherInEvent)
             armModifierTimer(binding)
         } else if !down && modifierPressed {
             modifierPressed = false; stopModifierTimers()
-            // If the main thread was busy, a long press is still not a toggle tap.
+            // For hold/hybrid, if the main thread was busy past armDelay, upgrade to hold before releasing.
+            // For toggle, any clean solo press up to 1.5 s still toggles on release.
             if modifierGesture.isArmed && event.timestamp - modifierPressedAt >= modifierArmDelay {
-                _ = modifierGesture.activateIfStillHeld()
+                if modifierMode == .toggle { modifierGesture.interruptIfArming() }
+                else { _ = modifierGesture.activateIfStillHeld() }
             }
             emit(modifierGesture.up())
         }
@@ -180,9 +212,9 @@ final class ShortcutManager {
             modifierPressed = false; stopModifierTimers()
             // A missed release can stop a hold, but cannot start a new toggle recording.
             emit(modifierGesture.up(observed: false))
-        } else if !modifierIsAlone(binding) {
-            emit(modifierGesture.interrupt())
-        } else if ProcessInfo.processInfo.systemUptime - modifierPressedAt >= modifierArmDelay {
+        } else if modifierGesture.isArmed && !modifierIsAlone(binding) {
+            modifierGesture.interruptIfArming()
+        } else if modifierMode != .toggle, ProcessInfo.processInfo.systemUptime - modifierPressedAt >= modifierArmDelay {
             emit(modifierGesture.activateIfStillHeld())
         }
     }
@@ -192,9 +224,9 @@ final class ShortcutManager {
     }
     private func emit(_ action: ModifierShortcutAction?) {
         switch action {
-        case .press: if modifierMode == .hold { onDown?(modifierPressedAt) }
+        case .press: if modifierMode == .hold || modifierMode == .hybrid { onDown?(modifierPressedAt) }
         case .release: onUp?()
-        case .tap: if modifierMode == .toggle { onTap?(modifierPressedAt) }
+        case .tap: if modifierMode == .toggle || modifierMode == .hybrid { onTap?(modifierPressedAt) }
         case .cancel: onInterrupted?()
         case nil: break
         }
@@ -228,7 +260,10 @@ final class ShortcutManager {
         if RegisterEventHotKey(UInt32(kVK_Escape), 0, EventHotKeyID(signature: 0x57495448, id: 2), GetApplicationEventTarget(), 0, &escapeReference) == noErr { return }
         guard AXIsProcessTrusted() else { return }
         escapeMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { event in
-            if event.keyCode == 53 { MainActor.assumeIsolated { action() } }
+            // Only bare Escape cancels dictation; ignore Cmd+Opt+Esc and other modified Escapes.
+            if event.keyCode == 53, event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty {
+                MainActor.assumeIsolated { action() }
+            }
         }
     }
     func stopEscapeMonitor() {
