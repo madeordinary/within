@@ -1885,7 +1885,7 @@ func nativeChecks(to output: URL) throws {
         && CompatibilityPaste.restore(privateSnapshot, to: board, lease: privateLease) == .privateCleared
         && board.string(forType: .string) == nil && (board.pasteboardItems ?? []).isEmpty
     board.clearContents()
-    board.setData(Data(repeating: 1, count: 8_388_609), forType: .init("public.data"))
+    board.setData(Data(repeating: 1, count: CompatibilityPaste.maxSnapshotBytes + 1), forType: .init("public.data"))
     var oversizeRefused = false
     do { _ = try CompatibilityPaste.snapshot(board) } catch { oversizeRefused = true }
     let report: [String: Any] = ["syntheticNamedPasteboardOnly": true, "multiItemMultiFormatRestored": roundtrip, "restorationWriteSucceeded": restored,

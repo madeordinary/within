@@ -210,6 +210,9 @@ final class AppModel: ObservableObject {
     /// Command-V has gone and the clipboard isn't back yet: Escape and Cancel can't take the paste back, so they're off,
     /// and a lock lets the dictation finish rather than interrupting it.
     @Published private(set) var pasteSending = false
+    /// A direct write or chunked typing delivery has begun: Escape and Cancel can no longer claim nothing was typed.
+    @Published private(set) var typingSending = false
+    var deliveryIrreversible: Bool { pasteSending || typingSending }
     /// Insert Last Dictation's paste with no field: its app, and whether another app came to the front since.
     private var insertLastPasteApp: pid_t?
     private var insertLastPasteLeft = false
@@ -901,8 +904,12 @@ final class AppModel: ObservableObject {
     private func pasteWentOut() {
         pasteSending = true; suspendEscapeShortcut(); notify()
     }
+    /// Direct write or chunked typing has begun: Escape and Cancel can no longer undo or claim nothing was typed.
+    private func typingWentOut() {
+        typingSending = true; suspendEscapeShortcut(); notify()
+    }
     func resumeEscapeShortcut() {
-        guard !pasteSending else { return }
+        guard !deliveryIrreversible else { return }
         // A long note recording or a meeting is never canceled by a global Escape.
         guard !previewMode, activeCapture == .dictation else { return }
         shortcut.monitorEscape { [weak self] in self?.cancel(cause: .escape) }
@@ -981,9 +988,8 @@ final class AppModel: ObservableObject {
     func cancel() { cancel(cause: .cancelButton) }
     func cancel(cause: RecordingStopCause) {
         guard activeCapture != .meeting || cause == .shutdown else { return }
-        // Command-V has gone: Escape or Cancel can't take the paste back, so the dictation finishes and says where its
-        // words went. A lock, sleep or quit still ends it, as the session itself is interrupted then.
-        if pasteSending, cause == .escape || cause == .cancelButton { return }
+        // Once Command-V or typing/direct write has started, Escape or Cancel can't take the words back.
+        if deliveryIrreversible, cause == .escape || cause == .cancelButton { return }
         // Canceling a note recording keeps what was heard: it stops and saves instead.
         if isRecordingNote, cause != .shutdown { stop(cause: cause); return }
         cancel(reason: "Canceled. Microphone off.", cause: cause)
@@ -1031,12 +1037,17 @@ final class AppModel: ObservableObject {
         var pasted: (unconfirmed: Bool, memory: InsertionMemory?, clipboardRestored: Bool)?
         // A lock or sleep during a slow write or the paste's wait: the words aren't kept in memory afterwards.
         let boundaryAtDelivery = boundaryCount
+        let onRestoreFailed: @MainActor () -> Void = { [weak self] in
+            guard let self else { return }
+            message = Self.clipboardNotRestored; notify(); announce(message)
+        }
         // Each branch is chosen first and authorized inside it, so a refusal keeps its own reason.
         if forcedRecovery != nil { trial.recover(.targetUnavailable) }
         else if target == nil, let destination = pasteWithoutField, let reason = initialBlock, PasteFallback.allowsPasteWithoutField(after: reason) {
             if trial.authorize(rechecked(evidence(for: destination))) {
                 let outcome = await CompatibilityPaste.perform(text: text, into: destination,
-                    stillCurrent: { self.session.isCurrent(id) && !self.pasteWithoutFieldLeft }, sent: pasteWentOut)
+                    stillCurrent: { self.session.isCurrent(id) && !self.pasteWithoutFieldLeft },
+                    sent: pasteWentOut, onRestoreFailed: onRestoreFailed)
                 pasteSending = false; notify()
                 guard session.isCurrent(id), !Task.isCancelled else { return .canceled }
                 pasted = apply(outcome)
@@ -1046,7 +1057,18 @@ final class AppModel: ObservableObject {
         else if pasteChosenForSession, let target {
             if trial.authorize(rechecked(target.evidence(forCompatibilityPaste: true))) {
                 let outcome = await CompatibilityPaste.perform(text: text, into: .init(target: target), continuing: continuation(for: target),
-                    stillCurrent: { self.session.isCurrent(id) }, sent: pasteWentOut)
+                    stillCurrent: { self.session.isCurrent(id) }, sent: pasteWentOut, onRestoreFailed: onRestoreFailed)
+                pasteSending = false; notify()
+                guard session.isCurrent(id), !Task.isCancelled else { return .canceled }
+                pasted = apply(outcome); proven = pasted?.memory
+            }
+        }
+        else if let target, target.typesInstead, sessionPasteFallback,
+                (!AccessibilityTarget.typeable(text) || !AccessibilityTarget.plainKeyboardLayout) {
+            // Non-typeable text (e.g. multiline or CJK IME layout) in a typing app falls back to paste before any key is sent.
+            if trial.authorize(rechecked(target.evidence(forCompatibilityPaste: true))) {
+                let outcome = await CompatibilityPaste.perform(text: text, into: .init(target: target), continuing: continuation(for: target),
+                    stillCurrent: { self.session.isCurrent(id) }, sent: pasteWentOut, onRestoreFailed: onRestoreFailed)
                 pasteSending = false; notify()
                 guard session.isCurrent(id), !Task.isCancelled else { return .canceled }
                 pasted = apply(outcome); proven = pasted?.memory
@@ -1056,9 +1078,17 @@ final class AppModel: ObservableObject {
             if trial.authorize(rechecked(target.evidence())) {
                 let continuing = continuation(for: target)
                 let delivery: Delivery
-                if !target.checksWrites { delivery = target.writeDirect(text, continuing: continuing) }
-                else {
-                    delivery = await target.insertChecked(text, continuing: continuing) { self.session.isCurrent(id) }
+                if !target.checksWrites {
+                    delivery = await target.writeDirect(text, continuing: continuing,
+                        stillCurrent: { self.session.isCurrent(id) && self.boundaryCount == boundaryAtDelivery },
+                        started: typingWentOut)
+                    typingSending = false; notify()
+                    guard session.isCurrent(id), !Task.isCancelled else { return .canceled }
+                } else {
+                    delivery = await target.insertChecked(text, continuing: continuing,
+                        stillCurrent: { self.session.isCurrent(id) && self.boundaryCount == boundaryAtDelivery },
+                        started: typingWentOut)
+                    typingSending = false; notify()
                     guard session.isCurrent(id), !Task.isCancelled else { return .canceled }
                 }
                 proven = delivery.memory
@@ -1109,7 +1139,9 @@ final class AppModel: ObservableObject {
             // Like other dictation apps, a dictation into another app never pulls Within's window forward:
             // the pill says the words weren't inserted, and a click on it (or Review in the menu bar) opens them.
             // A write that may have landed says so instead, so the words aren't inserted twice.
-            if isPracticeSession { showRecovery?(); announce("Your dictation is ready for review") }
+            if boundaryCount != boundaryAtDelivery {
+                dismissRecovery?()
+            } else if isPracticeSession { showRecovery?(); announce("Your dictation is ready for review") }
             else if recoveryReason == .uncertainWrite {
                 flashOutcome(.uncertain); announce("Within couldn’t confirm your words arrived. Check the field before inserting them again.")
             } else { flashOutcome(.review); announce("Not inserted. Your words are waiting in Within.") }
@@ -1127,43 +1159,50 @@ final class AppModel: ObservableObject {
         returning = true
         recoveryActionEpoch += 1
         let epoch = recoveryActionEpoch
+        let historyEpoch = historyRemovalEpoch
         Task { [weak self] in
             guard let self else { return }
+            defer { returning = false }
             let restored = target.restoreOriginalTarget()
             try? await Task.sleep(for: .milliseconds(180))
-            guard session.isCurrent(id), phase == .recovery, recoveryActionEpoch == epoch else { returning = false; return }
+            guard session.isCurrent(id), phase == .recovery, recoveryActionEpoch == epoch else { return }
             var proven: InsertionMemory?
             if restored, trial.authorize(target.evidence(ignoreFocusHistory: true), explicitReturn: true) {
-                if !target.checksWrites { let delivery = target.writeDirect(pendingText); proven = delivery.memory; apply(delivery.outcome) }
-                // The same checked delivery as dictation; Claude's field drops a plain write and would lose the words.
-                // Without a focus watcher, a move away and back between checks would go unnoticed, so it waits.
-                else if !target.resumeObserving() { trial.writeNotApplied(.targetUnavailable) }
-                else {
-                    let delivery = await target.insertChecked(pendingText) { self.session.isCurrent(id) && self.recoveryActionEpoch == epoch }
-                    let outcome = delivery.outcome; proven = delivery.memory
-                    guard session.isCurrent(id) else { returning = false; return }
-                    // A lock or sleep meanwhile stopped it: nothing sent offers Return again; anything sent is uncertain.
-                    if recoveryActionEpoch != epoch, case .notApplied = outcome { apply(.notApplied(.focusChanged)) } else { apply(outcome) }
-                    if recoveryActionEpoch != epoch {
-                        if case .recovery(let reason) = trial.phase { recoveryReason = reason; recoveryDetail = recoveryExplanation(reason) }
-                        if trial.phase == .inserted {
-                            let words = pendingText
-                            // Lock or sleep cleared what Within remembers; a late confirmation doesn't bring it back.
-                            clearResolved(); resolveHistory(id, to: .inserted, text: words, app: target.capturedAppName, practice: isPracticeSession)
+                let delivery: Delivery
+                if !target.checksWrites {
+                    delivery = await target.writeDirect(pendingText, stillCurrent: { self.session.isCurrent(id) && self.recoveryActionEpoch == epoch })
+                } else if !target.resumeObserving() {
+                    delivery = Delivery(outcome: .notApplied(.targetUnavailable), written: pendingText)
+                } else {
+                    delivery = await target.insertChecked(pendingText, stillCurrent: { self.session.isCurrent(id) && self.recoveryActionEpoch == epoch })
+                }
+                let outcome = delivery.outcome; proven = delivery.memory
+                guard session.isCurrent(id) else { return }
+                // A lock or sleep meanwhile stopped it: nothing sent offers Return again; anything sent is uncertain.
+                if recoveryActionEpoch != epoch, case .notApplied = outcome { apply(.notApplied(.focusChanged)) } else { apply(outcome) }
+                if recoveryActionEpoch != epoch {
+                    if case .recovery(let reason) = trial.phase { recoveryReason = reason; recoveryDetail = recoveryExplanation(reason) }
+                    if trial.phase == .inserted {
+                        let words = pendingText
+                        // Lock or sleep cleared what Within remembers; a late confirmation doesn't bring it back.
+                        clearResolved()
+                        if historyRemovalEpoch == historyEpoch {
+                            resolveHistory(id, to: .inserted, text: words, app: target.capturedAppName, practice: isPracticeSession)
                         }
-                        return
                     }
+                    return
                 }
             } else { trial.recover(.targetUnavailable) }
-            returning = false
             if trial.phase == .inserted {
                 let words = pendingText, original = session.originalTranscription, changes = session.dictionaryChanges
                 // The next dictation into this field, untouched since, gets a space.
                 remember(proven, in: target)
                 clearResolved(); message = "Inserted into the original field."; announce(message)
-                resolveHistory(id, to: .inserted, text: words, app: target.capturedAppName, practice: isPracticeSession)
-                if let original { keepLastDictationChange(original: original, changes: changes, sessionID: id) }
-                if !isPracticeSession { setRecentDictation(words, sessionID: id, app: target.capturedAppName, outcome: .inserted) }
+                if historyRemovalEpoch == historyEpoch {
+                    resolveHistory(id, to: .inserted, text: words, app: target.capturedAppName, practice: isPracticeSession)
+                    if let original { keepLastDictationChange(original: original, changes: changes, sessionID: id) }
+                    if !isPracticeSession { setRecentDictation(words, sessionID: id, app: target.capturedAppName, outcome: .inserted) }
+                }
                 flashOutcome(.inserted)
             }
             else {
@@ -1320,11 +1359,17 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Maps a paste onto the trial. The words left Within once Command-V went; whether the field showed them decides
-    /// only the label, Pasted rather than Inserted. Nothing sent keeps the words for review, with the reason.
+    /// Maps a paste onto the trial. If zero apps read the staged clipboard item and the field didn't change,
+    /// treat it honestly as not accepted so the words go to review instead of vanishing behind a false "Pasted".
     private func apply(_ outcome: CompatibilityPaste.Outcome) -> (unconfirmed: Bool, memory: InsertionMemory?, clipboardRestored: Bool) {
         switch outcome {
-        case .pasted(_, let confirmed, let memory, let restored):
+        case .pasted(_, let confirmed, let readObserved, let memory, let restored):
+            if !confirmed && !readObserved {
+                trial.writeNotApplied(.notAccepted)
+                let note = restored ? "" : " " + Self.clipboardNotRestored
+                forcedRecovery = "Within pressed Command-V, but the app didn’t read your words from the clipboard. Your words are here.\(note)"
+                return (false, nil, restored)
+            }
             trial.completeWrite(confirmed: true)
             return (!confirmed, memory, restored)
         case .notSent(let reason, let detail):
@@ -1582,7 +1627,7 @@ final class AppModel: ObservableObject {
             // would: never after a timeout, and only with its focused window known.
             let reason: RecoveryReason? = switch failure { case .blocked(let reason): reason; case .noFocus: .noTextField; case .unresponsive: nil }
             guard mayPaste, NSApp.keyWindow == nil, let reason, PasteFallback.allowsPasteWithoutField(after: reason), let front, !mine,
-                  let window = windowAtRequest else {
+                  let window = windowAtRequest, AccessibilityTarget.pasteBlockWithoutField(in: front) == nil else {
                 message = Self.insertLastRefusal(failure); announce(message); flashOutcome(.notInserted); return
             }
             target = nil
@@ -1612,16 +1657,22 @@ final class AppModel: ObservableObject {
             var pastedUnconfirmed = false, clipboardRestored = true, notSentDetail: String?
             if let pasteDestination {
                 switch await CompatibilityPaste.perform(text: words, into: pasteDestination, continuing: continuing, stillCurrent: stillValid) {
-                case .pasted(let written, let confirmed, let memory, let restored):
+                case .pasted(let written, let confirmed, let readObserved, let memory, let restored):
                     pastedUnconfirmed = !confirmed; clipboardRestored = restored
-                    delivery = Delivery(outcome: confirmed || pendingID == nil ? .confirmed : .uncertain, written: written, memory: memory)
+                    if !confirmed && !readObserved {
+                        let note = restored ? "" : " " + Self.clipboardNotRestored
+                        notSentDetail = "Within pressed Command-V, but the app didn’t read your words from the clipboard. Your words are here.\(note)"
+                        delivery = Delivery(outcome: .notApplied(.notAccepted), written: words)
+                    } else {
+                        delivery = Delivery(outcome: confirmed || pendingID == nil ? .confirmed : .uncertain, written: written, memory: memory)
+                    }
                 case .notSent(let reason, let detail):
                     notSentDetail = detail
                     delivery = Delivery(outcome: .notApplied(reason), written: words)
                 }
             } else if let target {
                 delivery = target.checksWrites ? await target.insertChecked(words, continuing: continuing, stillCurrent: stillValid)
-                                               : target.writeDirect(words, continuing: continuing)
+                                               : await target.writeDirect(words, continuing: continuing, stillCurrent: stillValid)
             } else { return }
             let place: HistoryOutcome = pastedUnconfirmed ? .pasted : .inserted
             let appName = target?.capturedAppName ?? Self.shownName(of: destinationApp)
@@ -3195,8 +3246,8 @@ final class AppModel: ObservableObject {
         capture.stop(reusingStoppedEngine: false)
         if hadCapture { deliveryDiagnostics.mark(.captureStopped) }
         recordStop(.systemBoundary)
-        // A paste whose key has gone finishes instead: its words left, and History, if on, says where.
-        if !pasteSending, session.interruptForSystemBoundary() { cancel(cause: .systemBoundary) }
+        // A paste or typing/write delivery already under way finishes cleanly instead of claiming cancellation.
+        if !deliveryIrreversible, session.interruptForSystemBoundary() { cancel(cause: .systemBoundary) }
         else if phase == .recovery {
             recoveryActionEpoch += 1; returning = false
             target?.markFocusChanged(); dismissRecovery?()

@@ -99,7 +99,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                     self.mainWindow?.orderOut(nil)
                 }
                 // Once a paste has gone, Escape belongs to the app it went to.
-                else if self.model.pasteSending { return event }
+                else if self.model.deliveryIrreversible { return event }
                 else { self.model.cancel(cause: .escape) }
                 return nil
             }
@@ -618,7 +618,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let active = model.phase == .preparing || model.phase == .recording || model.phase == .transcribing
         actionItem?.title = model.isRecordingNote ? "Stop Note Recording" : model.isActive ? "Stop and Transcribe" : "Start Dictation"
         actionItem?.isEnabled = model.isActive || model.canStartDictationHoldingWords
-        cancelItem?.isEnabled = active && !model.pasteSending
+        cancelItem?.isEnabled = active && !model.deliveryIrreversible
         // Dictation's items would stop the meeting's session; a meeting has its own controls.
         let meeting = model.activeCapture == .meeting
         actionItem?.isHidden = meeting; cancelItem?.isHidden = meeting

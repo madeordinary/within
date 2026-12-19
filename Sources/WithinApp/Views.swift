@@ -1107,7 +1107,7 @@ struct PillView: View {
                     .frame(width: 30, height: 30).background(.white.opacity(0.12), in: Circle())
             }.buttonStyle(.plain).help("Cancel dictation").accessibilityLabel("Cancel dictation")
                 // Once a paste has gone it can't be taken back.
-                .disabled(model.pasteSending).opacity(model.pasteSending ? 0.4 : 1)
+                .disabled(model.deliveryIrreversible).opacity(model.deliveryIrreversible ? 0.4 : 1)
         }.padding(.leading, 18).padding(.trailing, 11).frame(width: Self.width, height: Self.height)
             .foregroundStyle(.white)
             .background(ink, in: Capsule())

@@ -215,10 +215,15 @@ final class AccessibilityTarget {
 
     private func startObserving(pass: AXReadPass) -> Bool {
         var newObserver: AXObserver?
-        let callback: AXObserverCallback = { _, _, _, context in
+        let callback: AXObserverCallback = { _, changedElement, notification, context in
             guard let context else { return }
+            let name = notification as String
             MainActor.assumeIsolated {
-                Unmanaged<AccessibilityTarget>.fromOpaque(context).takeUnretainedValue().markFocusChanged()
+                let target = Unmanaged<AccessibilityTarget>.fromOpaque(context).takeUnretainedValue()
+                // Spurious same-element or same-window AX notifications (common in Electron/WebKit) are not focus changes.
+                if name == kAXFocusedWindowChangedNotification, CFEqual(changedElement, target.window) { return }
+                if name == kAXFocusedUIElementChangedNotification, CFEqual(changedElement, target.element) { return }
+                target.markFocusChanged()
             }
         }
         guard AXObserverCreate(application.processIdentifier, callback, &newObserver) == .success,
@@ -254,6 +259,8 @@ final class AXReadPass {
             failedRequest = true
             return .cannotComplete
         }
+        // Reset to the default timeout afterwards so a small remaining budget never leaks onto later writes.
+        defer { _ = AXUIElementSetMessagingTimeout(object, 0) }
         let result = operation()
         if result == .cannotComplete { failedRequest = true }
         return result
@@ -288,17 +295,20 @@ final class AXReadPass {
     func role(_ element: AXUIElement) -> String? { string(element, kAXRoleAttribute) }
 
     /// The element is its own highest editable ancestor (a rich-text editor root, not a form field inside one) and
-    /// exactly one web area sits above it (the top-level page, not an embedded frame). Roles only, never content.
+    /// exactly one web area sits above it (the top-level page, not an embedded frame), confirmed all the way to the
+    /// window or application root. Roles only, never content.
     func isTopLevelEditorRoot(_ target: AXUIElement) -> Bool {
         guard let highest = element(target, "AXHighestEditableAncestor"), CFEqual(highest, target) else { return false }
-        var webAreas = 0, cursor: AXUIElement? = target
+        var webAreas = 0, reachedRoot = false, cursor: AXUIElement? = target
         for _ in 0..<80 {
             guard let node = cursor else { break }
-            if string(node, kAXRoleAttribute) == "AXWebArea" { webAreas += 1 }
+            let nodeRole = string(node, kAXRoleAttribute)
+            if nodeRole == "AXWebArea" { webAreas += 1 }
             if webAreas > 1 || stalled { return false }
+            if nodeRole == kAXWindowRole || nodeRole == kAXApplicationRole { reachedRoot = true; break }
             cursor = element(node, kAXParentAttribute)
         }
-        return webAreas == 1 && !stalled
+        return reachedRoot && webAreas == 1 && !stalled
     }
 
     func element(_ element: AXUIElement, _ attribute: String) -> AXUIElement? {
@@ -394,15 +404,16 @@ extension AccessibilityTarget {
     /// Delivery into a Chromium-based app. A field on the verified typing list gets typed text; any other gets a direct
     /// write checked against its length and selection. A write that isn't confirmed is uncertain, never "nothing
     /// typed", because a renderer may still apply it later.
-    /// `memory` is Within's last insertion into this same field: a space goes first only if the snapshot taken right
-    /// before the write shows the field exactly as Within left it.
-    func insertChecked(_ words: String, continuing memory: InsertionMemory? = nil, stillCurrent: () -> Bool) async -> Delivery {
+    /// `started` runs the moment the first write or key event goes out: from then the delivery can't be canceled cleanly.
+    func insertChecked(_ words: String, continuing memory: InsertionMemory? = nil,
+                       stillCurrent: () -> Bool, started: () -> Void = {}) async -> Delivery {
         if let reason = evidence().blockReason { return Delivery(outcome: .notApplied(reason), written: words) }
-        if typesInstead { return await typeChecked(words, continuing: memory, stillCurrent: stillCurrent) }
+        if typesInstead { return await typeChecked(words, continuing: memory, stillCurrent: stillCurrent, started: started) }
         guard let before = snapshot() else { return Delivery(outcome: .notApplied(.unknownSafety), written: words) }
         let text = InsertionSpacing.prefix(for: words, after: memory, now: before) + words
         // The snapshot can take a moment: the destination must still be the same, immediately before the write.
         if let reason = recheck(typing: false, stillCurrent: stillCurrent) { return Delivery(outcome: .notApplied(reason), written: text) }
+        started()
         guard AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFString) == .success else {
             return Delivery(outcome: .uncertain, written: text)
         }
@@ -412,27 +423,45 @@ extension AccessibilityTarget {
         return Delivery(outcome: .confirmed, written: text, memory: settled.after.flatMap { InsertionMemory.proven(inserted: text, before: before, after: $0) })
     }
 
-    /// A direct write into a field outside Chromium, trusted on its success as before. The full destination check runs
-    /// first, since it can take a while; spacing is then decided from a snapshot right before the write, after a final
-    /// quick check. The field is remembered only when its length and caret prove the write.
-    func writeDirect(_ words: String, continuing memory: InsertionMemory? = nil) -> Delivery {
+    /// A direct write into a field outside Chromium. If the field exposes comparable length/selection metadata and
+    /// proves nothing changed even after a brief settle window, returns `.uncertain` instead of falsely reporting
+    /// Inserted. Fields that expose no length/selection metadata keep the trusted fast path.
+    func writeDirect(_ words: String, continuing memory: InsertionMemory? = nil,
+                     stillCurrent: () -> Bool = { true }, started: () -> Void = {}) async -> Delivery {
         if let reason = evidence().blockReason { return Delivery(outcome: .notApplied(reason), written: words) }
         let before = snapshot()
         let text = InsertionSpacing.prefix(for: words, after: memory, now: before) + words
-        if let reason = recheck(typing: false, stillCurrent: { true }) { return Delivery(outcome: .notApplied(reason), written: text) }
+        if let reason = recheck(typing: false, stillCurrent: stillCurrent) { return Delivery(outcome: .notApplied(reason), written: text) }
+        started()
         guard AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFString) == .success else {
             return Delivery(outcome: .uncertain, written: text)
         }
-        guard let before, let after = snapshot(),
-              WriteVerification.check(before: before, after: after, insertedLength: text.utf16.count) == .confirmed else {
+        guard let before, !before.isEmpty else {
             return Delivery(outcome: .confirmed, written: text)
         }
-        return Delivery(outcome: .confirmed, written: text, memory: InsertionMemory.proven(inserted: text, before: before, after: after))
+        if let after = snapshot() {
+            let check = WriteVerification.check(before: before, after: after, insertedLength: text.utf16.count)
+            if check == .confirmed {
+                return Delivery(outcome: .confirmed, written: text, memory: InsertionMemory.proven(inserted: text, before: before, after: after))
+            }
+            if check == .unchanged {
+                // Give asynchronous native views (e.g. WKWebView/Safari) a brief chance to update metadata before surfacing uncertainty.
+                let settled = await settle(before: before, length: text.utf16.count, window: .milliseconds(150), stillCurrent: stillCurrent)
+                if settled.check == .confirmed {
+                    return Delivery(outcome: .confirmed, written: text, memory: settled.after.flatMap { InsertionMemory.proven(inserted: text, before: before, after: $0) })
+                }
+                if settled.check == .unchanged {
+                    return Delivery(outcome: .uncertain, written: text)
+                }
+            }
+        }
+        return Delivery(outcome: .confirmed, written: text)
     }
 
     /// Types the words as keyboard text posted to this app alone. No clipboard. Never Return, Tab or Escape: text
     /// with a line break or any other control code isn't typed, nor while the keyboard isn't a plain layout.
-    func typeChecked(_ words: String, continuing memory: InsertionMemory? = nil, stillCurrent: () -> Bool) async -> Delivery {
+    func typeChecked(_ words: String, continuing memory: InsertionMemory? = nil,
+                     stillCurrent: () -> Bool, started: () -> Void = {}) async -> Delivery {
         func notTyped(_ reason: RecoveryReason) -> Delivery { Delivery(outcome: .notApplied(reason), written: words) }
         guard Self.typeable(words) else { return notTyped(.notAccepted) }
         // A shortcut key still held would turn letters into commands; wait up to a second for release.
@@ -460,6 +489,7 @@ extension AccessibilityTarget {
                   let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) else {
                 return Delivery(outcome: typed == 0 ? .notApplied(.notAccepted) : .uncertain, written: text)
             }
+            if typed == 0 { started() }
             let units = Array(chunk.utf16)
             down.flags = []; up.flags = []
             down.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
@@ -489,17 +519,38 @@ extension AccessibilityTarget {
         return nil
     }
 
+    /// Content-free snapshot read off the main actor so polling an app's AX tree during a paste can never AB-BA
+    /// deadlock with that app waiting for Within's main thread to serve lazy `NSPasteboard` data.
+    nonisolated private static func readSnapshotOffMain(_ element: AXUIElement) -> FieldSnapshot? {
+        let pass = AXReadPass(deadline: .now.advanced(by: .milliseconds(250)))
+        var snapshot = FieldSnapshot()
+        var count: CFTypeRef?
+        if pass.request(element, { AXUIElementCopyAttributeValue(element, kAXNumberOfCharactersAttribute as CFString, &count) }) == .success,
+           let count, CFGetTypeID(count) == CFNumberGetTypeID() { snapshot.characters = (count as! NSNumber).intValue }
+        var selection: CFTypeRef?
+        var range = CFRange()
+        if pass.request(element, { AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &selection) }) == .success,
+           let selection, CFGetTypeID(selection) == AXValueGetTypeID(), AXValueGetValue(selection as! AXValue, .cfRange, &range) {
+            snapshot.selectionLocation = range.location; snapshot.selectionLength = range.length
+        }
+        return pass.stalled ? nil : snapshot
+    }
+
     /// Watches the field's length and selection until they show the words arrived or `window` passes. A Chromium
     /// renderer applies a change a little after the event or write that caused it.
-    /// Waits for the field to show the write. `after` is the snapshot that confirmed it, if any.
+    /// AX reads run off `@MainActor` so the main run loop stays free to fulfill lazy clipboard requests during paste.
     func settle(before: FieldSnapshot, length: Int, window: Duration, emptyParagraph: Bool = false,
                         stillCurrent: () -> Bool) async -> (check: WriteCheck, after: FieldSnapshot?) {
         let deadline = ContinuousClock.now.advanced(by: window)
+        let targetElement = element
         var latest = WriteCheck.unchanged
         repeat {
             try? await Task.sleep(for: .milliseconds(25))
             guard stillCurrent(), !Task.isCancelled else { return (.uncertain, nil) }
-            let after = snapshot() ?? FieldSnapshot()
+            let after = await Task.detached(priority: .userInitiated) {
+                Self.readSnapshotOffMain(targetElement)
+            }.value ?? FieldSnapshot()
+            guard stillCurrent(), !Task.isCancelled else { return (.uncertain, nil) }
             latest = WriteVerification.check(before: before, after: after, insertedLength: length, emptyParagraphCountsAsOne: emptyParagraph)
             if latest == .confirmed { return (.confirmed, after) }
         } while ContinuousClock.now < deadline
